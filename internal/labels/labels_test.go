@@ -1,0 +1,302 @@
+package labels
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// base returns the smallest valid label set. Each test case adds or
+// overrides labels on top of it.
+func base(extra map[string]string) map[string]string {
+	l := map[string]string{
+		KeyEnable: "true",
+		KeyName:   "app.lab.internal",
+	}
+	for k, v := range extra {
+		l[k] = v
+	}
+	return l
+}
+
+func TestParseValid(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   Config
+	}{
+		{
+			name:   "defaults",
+			labels: base(nil),
+			want: Config{
+				Name:  "app.lab.internal",
+				SANs:  []string{"app.lab.internal"},
+				Renew: true,
+			},
+		},
+		{
+			name: "all labels",
+			labels: base(map[string]string{
+				KeySANs:     "app.lab.internal, app2.lab.internal ,192.168.0.110",
+				KeyDuration: "12h",
+				KeyOwner:    "999:998",
+				KeyMode:     "0640",
+				KeyRenew:    "false",
+				KeyReload:   "signal:SIGHUP",
+			}),
+			want: Config{
+				Name:     "app.lab.internal",
+				SANs:     []string{"app.lab.internal", "app2.lab.internal", "192.168.0.110"},
+				Duration: 12 * time.Hour,
+				Owner:    &Owner{UID: 999, GID: 998},
+				Mode:     0o640,
+				Renew:    false,
+				Reload:   Reload{Kind: ReloadSignal, Signal: "SIGHUP"},
+			},
+		},
+		{
+			name:   "duplicate SANs are dropped",
+			labels: base(map[string]string{KeySANs: "app.lab.internal,app.lab.internal,10.0.0.1,10.0.0.1"}),
+			want: Config{
+				Name:  "app.lab.internal",
+				SANs:  []string{"app.lab.internal", "10.0.0.1"},
+				Renew: true,
+			},
+		},
+		{
+			name:   "IPv6 SAN",
+			labels: base(map[string]string{KeySANs: "app.lab.internal,fd00::10"}),
+			want: Config{
+				Name:  "app.lab.internal",
+				SANs:  []string{"app.lab.internal", "fd00::10"},
+				Renew: true,
+			},
+		},
+		{
+			name:   "duration at minimum",
+			labels: base(map[string]string{KeyDuration: "5m"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Duration: 5 * time.Minute, Renew: true,
+			},
+		},
+		{
+			name:   "duration at maximum",
+			labels: base(map[string]string{KeyDuration: "24h"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Duration: 24 * time.Hour, Renew: true,
+			},
+		},
+		{
+			name:   "owner root",
+			labels: base(map[string]string{KeyOwner: "0:0"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Owner: &Owner{UID: 0, GID: 0}, Renew: true,
+			},
+		},
+		{
+			name:   "mode without leading zero",
+			labels: base(map[string]string{KeyMode: "600"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Mode: 0o600, Renew: true,
+			},
+		},
+		{
+			name:   "renew true",
+			labels: base(map[string]string{KeyRenew: "true"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true,
+			},
+		},
+		{
+			name:   "reload restart",
+			labels: base(map[string]string{KeyReload: "restart"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true, Reload: Reload{Kind: ReloadRestart},
+			},
+		},
+		{
+			name:   "reload none",
+			labels: base(map[string]string{KeyReload: "none"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true, Reload: Reload{Kind: ReloadNone},
+			},
+		},
+		{
+			name:   "reload exec with extra spaces",
+			labels: base(map[string]string{KeyReload: "exec:  pg_ctl   reload "}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true, Reload: Reload{Kind: ReloadExec, Cmd: []string{"pg_ctl", "reload"}},
+			},
+		},
+		{
+			name:   "reload exec keeps colons in arguments",
+			labels: base(map[string]string{KeyReload: "exec:app --listen=:8443"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true, Reload: Reload{Kind: ReloadExec, Cmd: []string{"app", "--listen=:8443"}},
+			},
+		},
+		{
+			name: "labels outside step.* are ignored",
+			labels: base(map[string]string{
+				"com.docker.compose.project": "media",
+				"stepper":                    "x",
+			}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true,
+			},
+		},
+		{
+			name:   "name with surrounding spaces",
+			labels: map[string]string{KeyEnable: "true", KeyName: " app.lab.internal "},
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Parse(tt.labels)
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Parse() =\n  %+v\nwant\n  %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseNotEnabled(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+	}{
+		{"no labels", nil},
+		{"enable missing", map[string]string{KeyName: "app.lab.internal"}},
+		{"enable false", map[string]string{KeyEnable: "false", KeyName: "app.lab.internal"}},
+		{"enable not lower case", map[string]string{KeyEnable: "True", KeyName: "app.lab.internal"}},
+		{"other labels are not checked", map[string]string{KeyEnable: "no", KeyDuration: "bad"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(tt.labels)
+			if !errors.Is(err, ErrNotEnabled) {
+				t.Errorf("Parse() error = %v, want ErrNotEnabled", err)
+			}
+		})
+	}
+}
+
+func TestParseInvalid(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   []string // each string must appear in the error
+	}{
+		// step.name
+		{"name missing", map[string]string{KeyEnable: "true"}, []string{"step.name is required"}},
+		{"name blank", map[string]string{KeyEnable: "true", KeyName: "  "}, []string{"step.name is required"}},
+		{"name with slash", base(map[string]string{KeyName: "a/b"}), []string{"step.name", "not a valid DNS name"}},
+		{"name is dot dot", base(map[string]string{KeyName: ".."}), []string{"step.name", "not a valid DNS name"}},
+		{"name upper case", base(map[string]string{KeyName: "App.lab.internal"}), []string{"step.name", "use only a-z"}},
+		{"name trailing dot", base(map[string]string{KeyName: "app.lab.internal."}), []string{"step.name", "1 to 63"}},
+		{"name leading hyphen", base(map[string]string{KeyName: "-app.lab.internal"}), []string{"step.name", "start or end with -"}},
+		{"name wildcard", base(map[string]string{KeyName: "*.lab.internal"}), []string{"step.name", "use only a-z"}},
+		{"name is IP", base(map[string]string{KeyName: "192.168.0.110"}), []string{"step.name", "is an IP address"}},
+		{"name part too long", base(map[string]string{KeyName: strings.Repeat("a", 64) + ".lab.internal"}), []string{"step.name", "1 to 63"}},
+		{"name too long", base(map[string]string{KeyName: strings.Repeat("a.", 127) + "aa"}), []string{"step.name", "longer than 253"}},
+
+		// step.sans
+		{"sans without name", base(map[string]string{KeySANs: "other.lab.internal"}), []string{"step.sans", "must include step.name"}},
+		{"sans bad DNS name", base(map[string]string{KeySANs: "app.lab.internal,bad_name"}), []string{"step.sans", `"bad_name"`}},
+		{"sans only commas", base(map[string]string{KeySANs: ",,"}), []string{"step.sans", "must include step.name"}},
+
+		// step.duration
+		{"duration not a duration", base(map[string]string{KeyDuration: "1day"}), []string{"step.duration"}},
+		{"duration too short", base(map[string]string{KeyDuration: "4m59s"}), []string{"step.duration", "must be from 5m0s to 24h0m0s"}},
+		{"duration too long", base(map[string]string{KeyDuration: "25h"}), []string{"step.duration", "must be from 5m0s to 24h0m0s"}},
+		{"duration negative", base(map[string]string{KeyDuration: "-1h"}), []string{"step.duration"}},
+
+		// step.owner
+		{"owner names", base(map[string]string{KeyOwner: "postgres:postgres"}), []string{"step.owner", "uid must be a number"}},
+		{"owner no colon", base(map[string]string{KeyOwner: "999"}), []string{"step.owner", "must be uid:gid"}},
+		{"owner bad gid", base(map[string]string{KeyOwner: "999:x"}), []string{"step.owner", "gid must be a number"}},
+		{"owner negative", base(map[string]string{KeyOwner: "-1:0"}), []string{"step.owner", "uid must be a number"}},
+
+		// step.mode
+		{"mode not octal", base(map[string]string{KeyMode: "0688"}), []string{"step.mode", "octal"}},
+		{"mode zero", base(map[string]string{KeyMode: "0000"}), []string{"step.mode", "octal"}},
+		{"mode too large", base(map[string]string{KeyMode: "1777"}), []string{"step.mode", "octal"}},
+
+		// step.renew
+		{"renew yes", base(map[string]string{KeyRenew: "yes"}), []string{"step.renew must be true or false"}},
+
+		// step.reload
+		{"reload unknown", base(map[string]string{KeyReload: "reboot"}), []string{"step.reload", "must be restart, none"}},
+		{"reload signal without SIG", base(map[string]string{KeyReload: "signal:HUP"}), []string{"step.reload", "signal must be one of"}},
+		{"reload signal kill", base(map[string]string{KeyReload: "signal:SIGKILL"}), []string{"step.reload", "signal must be one of"}},
+		{"reload signal empty", base(map[string]string{KeyReload: "signal:"}), []string{"step.reload", "signal must be one of"}},
+		{"reload exec empty", base(map[string]string{KeyReload: "exec:"}), []string{"step.reload", "needs a command"}},
+		{"reload exec blank", base(map[string]string{KeyReload: "exec:   "}), []string{"step.reload", "needs a command"}},
+
+		// unknown labels
+		{"unknown label", base(map[string]string{"step.sand": "x"}), []string{"unknown label step.sand"}},
+
+		// several problems are reported together
+		{
+			"several errors",
+			base(map[string]string{KeyDuration: "48h", KeyMode: "999", "step.foo": "x"}),
+			[]string{"unknown label step.foo", "step.duration", "step.mode"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Parse(tt.labels)
+			if err == nil {
+				t.Fatalf("Parse() = %+v, want an error", got)
+			}
+			if errors.Is(err, ErrNotEnabled) {
+				t.Fatalf("Parse() error = ErrNotEnabled, want a validation error")
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("Parse() error = %q, want it to contain %q", err, w)
+				}
+			}
+			if !reflect.DeepEqual(got, Config{}) {
+				t.Errorf("Parse() returned %+v with an error, want an empty Config", got)
+			}
+		})
+	}
+}
+
+func TestParseErrorIsStable(t *testing.T) {
+	labels := base(map[string]string{"step.b": "x", "step.a": "x", "step.c": "x"})
+	_, first := Parse(labels)
+	for range 20 {
+		_, err := Parse(labels)
+		if err.Error() != first.Error() {
+			t.Fatalf("error changed between calls:\n%v\n---\n%v", first, err)
+		}
+	}
+	want := "unknown label step.a\nunknown label step.b\nunknown label step.c"
+	if !strings.Contains(first.Error(), want) {
+		t.Errorf("error = %q, want keys in sorted order", first)
+	}
+}

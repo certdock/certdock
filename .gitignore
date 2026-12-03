@@ -1,0 +1,12 @@
+# Build output
+/bin/
+coverage.out
+
+# Private lab notes (hostnames, IP addresses). Do not publish.
+/plans/
+
+# Local scratch notes
+/labels-go-template.md
+
+# Local working notes
+/CLAUDE.md
