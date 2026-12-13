@@ -1,0 +1,144 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func env(values map[string]string) func(string) string {
+	return func(key string) string { return values[key] }
+}
+
+func validEnv() map[string]string {
+	return map[string]string{
+		EnvCAURL:        "https://ca.example.internal:9443",
+		EnvRoot:         "/run/secrets/root_ca.pem",
+		EnvProvisioner:  "certdock",
+		EnvPasswordFile: "/run/secrets/certdock_password",
+		EnvCertDir:      "/certs",
+	}
+}
+
+func TestLoad(t *testing.T) {
+	tests := []struct {
+		name   string
+		change map[string]string
+		want   Config
+	}{
+		{
+			name: "defaults",
+			want: Config{
+				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
+				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
+				CertDir: "/certs", LogLevel: "info",
+			},
+		},
+		{
+			name:   "projects and log level",
+			change: map[string]string{EnvProjects: " media, ,infra ", EnvLogLevel: "DEBUG"},
+			want: Config{
+				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
+				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
+				CertDir: "/certs", Projects: []string{"media", "infra"}, LogLevel: "debug",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := validEnv()
+			for k, v := range tt.change {
+				e[k] = v
+			}
+			got, err := load(env(e))
+			if err != nil {
+				t.Fatalf("load() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("load() =\n  %+v\nwant\n  %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadInvalid(t *testing.T) {
+	tests := []struct {
+		name   string
+		change map[string]string
+		want   []string
+	}{
+		{"nothing set", nil, []string{
+			"CERTDOCK_CA_URL is required", "CERTDOCK_ROOT is required", "CERTDOCK_PROVISIONER is required",
+			"CERTDOCK_PASSWORD_FILE is required", "CERTDOCK_CERT_DIR is required",
+		}},
+		{"http URL", map[string]string{EnvCAURL: "http://ca.example.internal"}, []string{"must be an https:// URL"}},
+		{"URL without host", map[string]string{EnvCAURL: "https://"}, []string{"must be an https:// URL"}},
+		{"bad log level", map[string]string{EnvLogLevel: "verbose"}, []string{"CERTDOCK_LOG_LEVEL must be one of"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := validEnv()
+			if tt.change == nil {
+				e = map[string]string{}
+			}
+			for k, v := range tt.change {
+				e[k] = v
+			}
+			_, err := load(env(e))
+			if err == nil {
+				t.Fatal("load() error = nil, want an error")
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("load() error = %q, want it to contain %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+func TestPassword(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name    string
+		content string
+		want    string
+		wantErr string
+	}{
+		{"plain", "s3cret", "s3cret", ""},
+		{"trailing newline", "s3cret\n", "s3cret", ""},
+		{"trailing CRLF", "s3cret\r\n", "s3cret", ""},
+		{"spaces are kept", " s3cret ", " s3cret ", ""},
+		{"empty", "", "", "is empty"},
+		{"only newline", "\n", "", "is empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := filepath.Join(dir, strings.ReplaceAll(tt.name, " ", "_"))
+			if err := os.WriteFile(file, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := Config{PasswordFile: file}.Password()
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("Password() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Password() error = %v", err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("Password() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("missing file", func(t *testing.T) {
+		if _, err := (Config{PasswordFile: filepath.Join(dir, "missing")}).Password(); err == nil {
+			t.Error("Password() error = nil, want an error")
+		}
+	})
+}

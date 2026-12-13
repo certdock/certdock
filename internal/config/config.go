@@ -1,0 +1,112 @@
+// Package config reads certdock's settings from environment variables.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+)
+
+// Environment variable names.
+const (
+	EnvCAURL        = "CERTDOCK_CA_URL"
+	EnvRoot         = "CERTDOCK_ROOT"
+	EnvProvisioner  = "CERTDOCK_PROVISIONER"
+	EnvPasswordFile = "CERTDOCK_PASSWORD_FILE"
+	EnvCertDir      = "CERTDOCK_CERT_DIR"
+	EnvProjects     = "CERTDOCK_PROJECTS"
+	EnvLogLevel     = "CERTDOCK_LOG_LEVEL"
+)
+
+var logLevels = []string{"debug", "info", "warn", "error"}
+
+// Config holds certdock's settings.
+type Config struct {
+	CAURL        string   // step-ca URL, for example https://ca.example.internal:9443
+	Root         string   // path of the root CA certificate (PEM)
+	Provisioner  string   // name of the JWK provisioner
+	PasswordFile string   // path of the file that holds the provisioner password
+	CertDir      string   // base folder for certificate folders
+	Projects     []string // if set, manage only these Compose projects
+	LogLevel     string   // debug, info, warn or error
+}
+
+// Load reads the configuration from the environment. It returns one error
+// that lists every missing or invalid setting.
+func Load() (Config, error) {
+	return load(os.Getenv)
+}
+
+// load reads the configuration with getenv, so that tests can supply values.
+func load(getenv func(string) string) (Config, error) {
+	cfg := Config{
+		CAURL:        strings.TrimSpace(getenv(EnvCAURL)),
+		Root:         strings.TrimSpace(getenv(EnvRoot)),
+		Provisioner:  strings.TrimSpace(getenv(EnvProvisioner)),
+		PasswordFile: strings.TrimSpace(getenv(EnvPasswordFile)),
+		CertDir:      strings.TrimSpace(getenv(EnvCertDir)),
+		Projects:     splitList(getenv(EnvProjects)),
+		LogLevel:     strings.ToLower(strings.TrimSpace(getenv(EnvLogLevel))),
+	}
+	if cfg.LogLevel == "" {
+		cfg.LogLevel = "info"
+	}
+
+	var errs []error
+	required := []struct{ name, value string }{
+		{EnvCAURL, cfg.CAURL},
+		{EnvRoot, cfg.Root},
+		{EnvProvisioner, cfg.Provisioner},
+		{EnvPasswordFile, cfg.PasswordFile},
+		{EnvCertDir, cfg.CertDir},
+	}
+	for _, r := range required {
+		if r.value == "" {
+			errs = append(errs, fmt.Errorf("%s is required", r.name))
+		}
+	}
+
+	if cfg.CAURL != "" {
+		u, err := url.Parse(cfg.CAURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			errs = append(errs, fmt.Errorf("%s must be an https:// URL, got %q", EnvCAURL, cfg.CAURL))
+		}
+	}
+	if !slices.Contains(logLevels, cfg.LogLevel) {
+		errs = append(errs, fmt.Errorf("%s must be one of %s, got %q", EnvLogLevel, strings.Join(logLevels, ", "), cfg.LogLevel))
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
+	return cfg, nil
+}
+
+// Password reads the provisioner password from PasswordFile. A trailing
+// newline is removed. The password must never be logged.
+func (c Config) Password() ([]byte, error) {
+	data, err := os.ReadFile(c.PasswordFile)
+	if err != nil {
+		return nil, fmt.Errorf("read password: %w", err)
+	}
+	data = bytes.TrimRight(data, "\r\n")
+	if len(data) == 0 {
+		return nil, fmt.Errorf("read password: %s is empty", c.PasswordFile)
+	}
+	return data, nil
+}
+
+// splitList splits a comma-separated list and drops empty items.
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
