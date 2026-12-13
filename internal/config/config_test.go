@@ -52,7 +52,7 @@ func TestLoad(t *testing.T) {
 			for k, v := range tt.change {
 				e[k] = v
 			}
-			got, err := load(env(e))
+			got, err := load(env(e), true)
 			if err != nil {
 				t.Fatalf("load() error = %v", err)
 			}
@@ -86,7 +86,7 @@ func TestLoadInvalid(t *testing.T) {
 			for k, v := range tt.change {
 				e[k] = v
 			}
-			_, err := load(env(e))
+			_, err := load(env(e), true)
 			if err == nil {
 				t.Fatal("load() error = nil, want an error")
 			}
@@ -96,6 +96,30 @@ func TestLoadInvalid(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLoadWithoutCA(t *testing.T) {
+	got, err := load(env(map[string]string{EnvProjects: "media"}), false)
+	if err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	want := Config{Projects: []string{"media"}, LogLevel: "info"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("load() = %+v, want %+v", got, want)
+	}
+
+	// Values that are set are still checked.
+	_, err = load(env(map[string]string{EnvCAURL: "http://x", EnvLogLevel: "loud"}), false)
+	if err == nil || !strings.Contains(err.Error(), "https://") || !strings.Contains(err.Error(), EnvLogLevel) {
+		t.Errorf("load() error = %v, want URL and log level errors", err)
+	}
+
+	// The exported function reads the real environment.
+	t.Setenv(EnvProjects, "a,b")
+	t.Setenv(EnvLogLevel, "")
+	if cfg, err := LoadWithoutCA(); err != nil || len(cfg.Projects) != 2 {
+		t.Errorf("LoadWithoutCA() = %+v, %v", cfg, err)
 	}
 }
 

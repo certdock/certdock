@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,14 +15,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/config"
+	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
 )
 
 // issueTimeout limits one issue command, from connecting to the CA to
 // writing the files.
 const issueTimeout = time.Minute
+
+// pingTimeout limits the first check that Docker can be reached.
+const pingTimeout = 5 * time.Second
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -38,6 +45,8 @@ func run(args []string, out io.Writer) error {
 	switch args[0] {
 	case "issue":
 		return issue(args[1:], out)
+	case "watch":
+		return watch(args[1:], out)
 	case "help", "-h", "--help":
 		usage(out)
 		return nil
@@ -53,12 +62,16 @@ func usage(w io.Writer) {
 Commands:
   issue   Get one certificate from step-ca and write site.crt, site.key
           and root.crt to $CERTDOCK_CERT_DIR/<name>/.
+  watch   Print the containers that certdock manages, then follow their
+          create, start and destroy events. Press Ctrl-C to stop.
 
 Run "certdock <command> -h" for the options of a command.
 
 Settings (environment variables):
   CERTDOCK_CA_URL, CERTDOCK_ROOT, CERTDOCK_PROVISIONER,
-  CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR
+  CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (issue)
+  CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL
+  DOCKER_HOST (default unix:///var/run/docker.sock)
 `)
 }
 
@@ -138,4 +151,83 @@ func issue(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "  Valid until: %s (%s)\n",
 		b.NotAfter.Local().Format(time.RFC1123), time.Until(b.NotAfter).Round(time.Minute))
 	return nil
+}
+
+// watch runs "certdock watch". It only reads from Docker.
+func watch(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("certdock watch", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+
+	cfg, err := config.LoadWithoutCA()
+	if err != nil {
+		return err
+	}
+	log := newLogger(cfg.LogLevel)
+
+	cli, err := client.New(client.FromEnv)
+	if err != nil {
+		return fmt.Errorf("docker client: %w", err)
+	}
+	defer cli.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Fail fast with a clear message if Docker cannot be reached at all.
+	// Later failures are retried by the watcher.
+	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+	_, err = cli.Ping(pingCtx, client.PingOptions{})
+	cancel()
+	if err != nil {
+		return fmt.Errorf("cannot reach Docker at %s (set DOCKER_HOST): %w", cli.DaemonHost(), err)
+	}
+	log.Info("watching docker", "host", cli.DaemonHost(), "projects", cfg.Projects)
+
+	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {
+		fmt.Fprintln(out, describe(ev, time.Now()))
+	})
+	return nil
+}
+
+// describe returns one line for a watch event: the time, the action, the
+// container and either its parsed settings or why its labels are invalid.
+func describe(ev docker.Event, now time.Time) string {
+	id := ev.ID
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	head := fmt.Sprintf("%s %-7s %s (%s)", now.Format("15:04:05"), ev.Action, ev.Name, id)
+
+	if ev.Action == docker.ActionDestroy {
+		return head
+	}
+	c, err := labels.Parse(ev.Labels)
+	if err != nil {
+		msg := strings.TrimPrefix(err.Error(), "labels: ")
+		return head + "  INVALID: " + strings.ReplaceAll(msg, "\n", "; ")
+	}
+	duration := "default"
+	if c.Duration > 0 {
+		duration = c.Duration.String()
+	}
+	return fmt.Sprintf("%s  name=%s sans=%s duration=%s renew=%t reload=%s",
+		head, c.Name, strings.Join(c.SANs, ","), duration, c.Renew, c.Reload)
+}
+
+// newLogger returns a text logger on stderr. level is one of debug, info,
+// warn or error; config.Load has already checked it.
+func newLogger(level string) *slog.Logger {
+	var l slog.Level
+	if err := l.UnmarshalText([]byte(level)); err != nil {
+		l = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }

@@ -38,11 +38,19 @@ type Config struct {
 // Load reads the configuration from the environment. It returns one error
 // that lists every missing or invalid setting.
 func Load() (Config, error) {
-	return load(os.Getenv)
+	return load(os.Getenv, true)
+}
+
+// LoadWithoutCA reads only the settings that do not concern step-ca:
+// CERTDOCK_PROJECTS and CERTDOCK_LOG_LEVEL. Commands that do not issue
+// certificates use it.
+func LoadWithoutCA() (Config, error) {
+	return load(os.Getenv, false)
 }
 
 // load reads the configuration with getenv, so that tests can supply values.
-func load(getenv func(string) string) (Config, error) {
+// If requireCA is false, the step-ca settings may be empty.
+func load(getenv func(string) string, requireCA bool) (Config, error) {
 	cfg := Config{
 		CAURL:        strings.TrimSpace(getenv(EnvCAURL)),
 		Root:         strings.TrimSpace(getenv(EnvRoot)),
@@ -65,7 +73,7 @@ func load(getenv func(string) string) (Config, error) {
 		{EnvCertDir, cfg.CertDir},
 	}
 	for _, r := range required {
-		if r.value == "" {
+		if requireCA && r.value == "" {
 			errs = append(errs, fmt.Errorf("%s is required", r.name))
 		}
 	}

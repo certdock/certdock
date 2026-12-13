@@ -68,6 +68,21 @@ type Reload struct {
 	Cmd    []string // set only for ReloadExec, for example ["pg_ctl", "reload"]
 }
 
+// String returns the label form of r, for example "restart",
+// "signal:SIGHUP" or "exec:pg_ctl reload".
+func (r Reload) String() string {
+	switch r.Kind {
+	case ReloadNone:
+		return "none"
+	case ReloadSignal:
+		return "signal:" + r.Signal
+	case ReloadExec:
+		return "exec:" + strings.Join(r.Cmd, " ")
+	default:
+		return "restart"
+	}
+}
+
 // allowedSignals are the signals step.reload=signal:NAME accepts.
 // SIGKILL and SIGSTOP are left out on purpose: use restart instead.
 var allowedSignals = map[string]bool{

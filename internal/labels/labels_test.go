@@ -300,3 +300,25 @@ func TestParseErrorIsStable(t *testing.T) {
 		t.Errorf("error = %q, want keys in sorted order", first)
 	}
 }
+
+func TestReloadString(t *testing.T) {
+	tests := []struct {
+		r    Reload
+		want string
+	}{
+		{Reload{}, "restart"},
+		{Reload{Kind: ReloadRestart}, "restart"},
+		{Reload{Kind: ReloadNone}, "none"},
+		{Reload{Kind: ReloadSignal, Signal: "SIGHUP"}, "signal:SIGHUP"},
+		{Reload{Kind: ReloadExec, Cmd: []string{"pg_ctl", "reload"}}, "exec:pg_ctl reload"},
+	}
+	for _, tt := range tests {
+		if got := tt.r.String(); got != tt.want {
+			t.Errorf("%+v.String() = %q, want %q", tt.r, got, tt.want)
+		}
+		// The string form parses back to the same value.
+		if back, err := parseReload(tt.want); err != nil || back.String() != tt.want {
+			t.Errorf("parseReload(%q) = %+v, %v", tt.want, back, err)
+		}
+	}
+}

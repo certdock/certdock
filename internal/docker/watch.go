@@ -1,0 +1,164 @@
+// Package docker finds the containers that certdock manages and follows
+// their lifecycle events.
+package docker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/client"
+
+	"github.com/llewis1234/certdock/internal/labels"
+)
+
+// LabelProject is the label that Docker Compose sets to the project name.
+const LabelProject = "com.docker.compose.project"
+
+// DefaultRetryDelay is the wait before reconnecting after the event stream
+// fails.
+const DefaultRetryDelay = 5 * time.Second
+
+// Action says why a container is reported.
+type Action string
+
+// The actions. ActionSync reports a container that was already running when
+// the watcher connected (or reconnected) to Docker.
+const (
+	ActionSync    Action = "sync"
+	ActionCreate  Action = "create"
+	ActionStart   Action = "start"
+	ActionDestroy Action = "destroy"
+)
+
+// Event is a managed container and the reason it is reported.
+type Event struct {
+	Action Action
+	ID     string
+	Name   string // container name, without the leading "/"
+
+	// Labels holds the container labels. For create, start and destroy
+	// events, Docker adds a few other attributes, such as "name" and
+	// "image". They are not step.* labels, so labels.Parse ignores them.
+	Labels map[string]string
+}
+
+// API is the part of the Docker client that the watcher uses.
+// *client.Client implements it.
+type API interface {
+	ContainerList(ctx context.Context, options client.ContainerListOptions) (client.ContainerListResult, error)
+	Events(ctx context.Context, options client.EventsListOptions) client.EventsResult
+}
+
+// Watcher reports containers with step.enable=true.
+type Watcher struct {
+	api        API
+	projects   []string
+	log        *slog.Logger
+	retryDelay time.Duration
+}
+
+// NewWatcher returns a watcher. If projects is not empty, only containers
+// whose Compose project is in the list are reported.
+func NewWatcher(api API, projects []string, log *slog.Logger) *Watcher {
+	return &Watcher{api: api, projects: projects, log: log, retryDelay: DefaultRetryDelay}
+}
+
+// Run calls handle for each running managed container, then for each
+// create, start and destroy event, until ctx is cancelled. If Docker cannot
+// be reached or the event stream fails, Run waits, reconnects and reports
+// the running containers again. A container can therefore be reported more
+// than once, and handle must accept that.
+//
+// handle is called from the goroutine that runs Run, one event at a time.
+// Run returns when ctx is cancelled.
+func (w *Watcher) Run(ctx context.Context, handle func(Event)) {
+	for {
+		err := w.watch(ctx, handle)
+		if ctx.Err() != nil {
+			return
+		}
+		w.log.Warn("docker connection failed, reconnecting", "error", err, "delay", w.retryDelay)
+
+		timer := time.NewTimer(w.retryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// watch connects once: it opens the event stream, reports the running
+// containers, then reports events until the stream fails or ctx ends.
+func (w *Watcher) watch(ctx context.Context, handle func(Event)) error {
+	// Closes the event stream when watch returns.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Open the event stream before listing. A container that starts between
+	// the two calls is then reported by the stream instead of being missed.
+	stream := w.api.Events(ctx, client.EventsListOptions{
+		Filters: managedFilter().
+			Add("type", "container").
+			Add("event", string(ActionCreate), string(ActionStart), string(ActionDestroy)),
+	})
+
+	list, err := w.api.ContainerList(ctx, client.ContainerListOptions{Filters: managedFilter()})
+	if err != nil {
+		return fmt.Errorf("list containers: %w", err)
+	}
+	w.log.Debug("connected to docker", "running", len(list.Items))
+	for _, c := range list.Items {
+		w.report(handle, Event{Action: ActionSync, ID: c.ID, Name: containerName(c.Names), Labels: c.Labels})
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-stream.Err:
+			if err == nil {
+				err = errors.New("event stream closed")
+			}
+			return fmt.Errorf("event stream: %w", err)
+		case msg := <-stream.Messages:
+			w.report(handle, Event{
+				Action: Action(msg.Action),
+				ID:     msg.Actor.ID,
+				Name:   msg.Actor.Attributes["name"],
+				Labels: msg.Actor.Attributes,
+			})
+		}
+	}
+}
+
+// report calls handle if the container's project is managed.
+func (w *Watcher) report(handle func(Event), ev Event) {
+	if len(w.projects) > 0 && !slices.Contains(w.projects, ev.Labels[LabelProject]) {
+		w.log.Debug("skipping container outside CERTDOCK_PROJECTS",
+			"container", ev.Name, "project", ev.Labels[LabelProject])
+		return
+	}
+	handle(ev)
+}
+
+// managedFilter matches containers with step.enable=true. It is valid for
+// both the container list and the event stream.
+func managedFilter() client.Filters {
+	return client.Filters{}.Add("label", labels.KeyEnable+"=true")
+}
+
+// containerName returns the first name of a container without the leading
+// "/" that the Docker API adds.
+func containerName(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(names[0], "/")
+}
