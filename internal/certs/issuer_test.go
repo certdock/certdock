@@ -59,7 +59,7 @@ func newTestPKI(t *testing.T) *testPKI {
 		NotBefore:   now,
 		NotAfter:    now.Add(12 * time.Hour),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}, inter, leafKey, interKey)
 
 	return &testPKI{
@@ -124,7 +124,7 @@ func (p *testPKI) bundleFor(t *testing.T, dns []string, ips []net.IP, notBefore,
 		NotBefore:   notBefore,
 		NotAfter:    notAfter,
 		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}, p.inter, key, p.interKey)
 	b, err := newBundle(&api.SignResponse{
 		CertChainPEM: []api.Certificate{{Certificate: leaf}, {Certificate: p.inter}},

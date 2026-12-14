@@ -1,7 +1,10 @@
 package certs
 
 import (
+	"bytes"
 	"crypto/tls"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,5 +174,45 @@ func checkNoTempFiles(t *testing.T, dir string) {
 		if strings.Contains(e.Name(), ".tmp-") {
 			t.Errorf("temporary file left behind: %s", e.Name())
 		}
+	}
+}
+
+func TestStoreLoad(t *testing.T) {
+	pki := newTestPKI(t)
+	b := pki.bundle(t)
+	store := Store{Dir: t.TempDir()}
+	if err := store.Write("app.lab.internal", b, FileOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.Load("app.lab.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Cert, b.Cert) || !bytes.Equal(got.Key, b.Key) || !bytes.Equal(got.Root, b.Root) {
+		t.Error("loaded files differ from the written bundle")
+	}
+	if !got.NotBefore.Equal(b.NotBefore) || !got.NotAfter.Equal(b.NotAfter) {
+		t.Errorf("validity = %v to %v, want %v to %v", got.NotBefore, got.NotAfter, b.NotBefore, b.NotAfter)
+	}
+}
+
+func TestStoreLoadErrors(t *testing.T) {
+	pki := newTestPKI(t)
+	store := Store{Dir: t.TempDir()}
+	if err := store.Write("app.lab.internal", pki.bundle(t), FileOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	other := newTestPKI(t).bundle(t)
+	writeFile(t, filepath.Join(store.Path("app.lab.internal"), KeyFile), other.Key)
+
+	if _, err := store.Load("app.lab.internal"); err == nil || !strings.Contains(err.Error(), "do not match") {
+		t.Errorf("mismatched key: error = %v, want a mismatch error", err)
+	}
+	if _, err := store.Load("missing.lab.internal"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing folder: error = %v, want fs.ErrNotExist", err)
+	}
+	if _, err := store.Load("../x"); err == nil {
+		t.Error("bad name: want an error")
 	}
 }

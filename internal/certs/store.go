@@ -1,6 +1,7 @@
 package certs
 
 import (
+	"crypto/tls"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,6 +96,36 @@ func (s Store) Write(name string, b *Bundle, opts FileOptions) error {
 		}
 	}
 	return nil
+}
+
+// Load reads the certificate files in <Dir>/<name>/. It fails if a file is
+// missing (the error wraps fs.ErrNotExist) or the key does not match the
+// certificate. Use Check to decide whether the files are still usable.
+func (s Store) Load(name string) (*Bundle, error) {
+	if err := checkFolderName(name); err != nil {
+		return nil, err
+	}
+	dir := s.Path(name)
+
+	var data [3][]byte
+	for i, f := range []string{CertFile, KeyFile, RootFile} {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			return nil, fmt.Errorf("load %s: %w", name, err)
+		}
+		data[i] = b
+	}
+	pair, err := tls.X509KeyPair(data[0], data[1])
+	if err != nil {
+		return nil, fmt.Errorf("load %s: certificate and key do not match or cannot be read: %w", name, err)
+	}
+	return &Bundle{
+		Cert:      data[0],
+		Key:       data[1],
+		Root:      data[2],
+		NotBefore: pair.Leaf.NotBefore,
+		NotAfter:  pair.Leaf.NotAfter,
+	}, nil
 }
 
 // prepareDir creates dir if needed and sets its mode and owner.
