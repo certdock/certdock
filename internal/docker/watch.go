@@ -39,7 +39,8 @@ const (
 type Event struct {
 	Action Action
 	ID     string
-	Name   string // container name, without the leading "/"
+	Name   string    // container name, without the leading "/"
+	Time   time.Time // when Docker emitted the event; zero for ActionSync
 
 	// Labels holds the container labels. For create, start and destroy
 	// events, Docker adds a few other attributes, such as "name" and
@@ -132,6 +133,7 @@ func (w *Watcher) watch(ctx context.Context, handle func(Event)) error {
 				Action: Action(msg.Action),
 				ID:     msg.Actor.ID,
 				Name:   msg.Actor.Attributes["name"],
+				Time:   time.Unix(0, msg.TimeNano),
 				Labels: msg.Actor.Attributes,
 			})
 		}

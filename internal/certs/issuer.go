@@ -47,6 +47,11 @@ func NewIssuer(caURL, rootFile, provisioner string, password []byte) (*Issuer, e
 	return &Issuer{prov: p, root: root}, nil
 }
 
+// Root returns the root CA certificate (PEM) that certificates must chain to.
+func (i *Issuer) Root() []byte {
+	return i.root
+}
+
 // Issue gets a new certificate for name and sans. A new key is made for each
 // call. If duration is 0, the CA uses the provisioner's default lifetime.
 func (i *Issuer) Issue(ctx context.Context, name string, sans []string, duration time.Duration) (*Bundle, error) {

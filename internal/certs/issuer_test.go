@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +24,7 @@ import (
 // testPKI is a root, an intermediate and a leaf, made locally for tests.
 type testPKI struct {
 	root, inter, leaf *x509.Certificate
-	leafKey           *ecdsa.PrivateKey
+	leafKey, interKey *ecdsa.PrivateKey
 	rootPEM           []byte
 }
 
@@ -62,7 +63,7 @@ func newTestPKI(t *testing.T) *testPKI {
 	}, inter, leafKey, interKey)
 
 	return &testPKI{
-		root: root, inter: inter, leaf: leaf, leafKey: leafKey,
+		root: root, inter: inter, leaf: leaf, leafKey: leafKey, interKey: interKey,
 		rootPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}),
 	}
 }
@@ -105,6 +106,29 @@ func (p *testPKI) bundle(t *testing.T) *Bundle {
 	b, err := newBundle(&api.SignResponse{
 		CertChainPEM: []api.Certificate{{Certificate: p.leaf}, {Certificate: p.inter}},
 	}, p.leafKey, p.rootPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// bundleFor returns a Bundle with a new leaf certificate for the given SANs
+// and validity, signed by the test intermediate.
+func (p *testPKI) bundleFor(t *testing.T, dns []string, ips []net.IP, notBefore, notAfter time.Time) *Bundle {
+	t.Helper()
+	key := newKey(t)
+	leaf := newCert(t, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "test"},
+		DNSNames:    dns,
+		IPAddresses: ips,
+		NotBefore:   notBefore,
+		NotAfter:    notAfter,
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, p.inter, key, p.interKey)
+	b, err := newBundle(&api.SignResponse{
+		CertChainPEM: []api.Certificate{{Certificate: leaf}, {Certificate: p.inter}},
+	}, key, p.rootPEM)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/config"
+	"github.com/llewis1234/certdock/internal/daemon"
 	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
 )
@@ -43,6 +44,8 @@ func run(args []string, out io.Writer) error {
 		return errors.New("no command given")
 	}
 	switch args[0] {
+	case "run":
+		return runDaemon(args[1:])
 	case "issue":
 		return issue(args[1:], out)
 	case "watch":
@@ -60,6 +63,8 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `Usage: certdock <command> [options]
 
 Commands:
+  run     Run the daemon: get certificates for labeled containers, write
+          them to $CERTDOCK_CERT_DIR/<step.name>/ and reload the containers.
   issue   Get one certificate from step-ca and write site.crt, site.key
           and root.crt to $CERTDOCK_CERT_DIR/<name>/.
   watch   Print the containers that certdock manages, then follow their
@@ -69,10 +74,76 @@ Run "certdock <command> -h" for the options of a command.
 
 Settings (environment variables):
   CERTDOCK_CA_URL, CERTDOCK_ROOT, CERTDOCK_PROVISIONER,
-  CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (issue)
+  CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (run, issue)
   CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL
   DOCKER_HOST (default unix:///var/run/docker.sock)
 `)
+}
+
+// runDaemon runs "certdock run" until SIGINT or SIGTERM.
+func runDaemon(args []string) error {
+	fs := flag.NewFlagSet("certdock run", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	log := newLogger(cfg.LogLevel)
+	password, err := cfg.Password()
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cli, err := connectDocker(ctx)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	issuer, err := certs.NewIssuer(cfg.CAURL, cfg.Root, cfg.Provisioner, password)
+	clear(password)
+	if err != nil {
+		return err
+	}
+
+	log.Info("certdock started",
+		"ca", cfg.CAURL, "provisioner", cfg.Provisioner, "cert_dir", cfg.CertDir,
+		"docker", cli.DaemonHost(), "projects", cfg.Projects)
+
+	d := daemon.New(issuer, certs.Store{Dir: cfg.CertDir}, docker.NewReloader(cli), log)
+	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {
+		d.Handle(ctx, ev)
+	})
+	log.Info("certdock stopped")
+	return nil
+}
+
+// connectDocker returns a Docker client for DOCKER_HOST and checks that
+// Docker can be reached. Later failures are retried by the watcher.
+func connectDocker(ctx context.Context) (*client.Client, error) {
+	cli, err := client.New(client.FromEnv)
+	if err != nil {
+		return nil, fmt.Errorf("docker client: %w", err)
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	if _, err := cli.Ping(pingCtx, client.PingOptions{}); err != nil {
+		cli.Close()
+		return nil, fmt.Errorf("cannot reach Docker at %s (set DOCKER_HOST): %w", cli.DaemonHost(), err)
+	}
+	return cli, nil
 }
 
 // issue runs "certdock issue". The options are checked with the same rules
@@ -172,23 +243,14 @@ func watch(args []string, out io.Writer) error {
 	}
 	log := newLogger(cfg.LogLevel)
 
-	cli, err := client.New(client.FromEnv)
-	if err != nil {
-		return fmt.Errorf("docker client: %w", err)
-	}
-	defer cli.Close()
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Fail fast with a clear message if Docker cannot be reached at all.
-	// Later failures are retried by the watcher.
-	pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
-	_, err = cli.Ping(pingCtx, client.PingOptions{})
-	cancel()
+	cli, err := connectDocker(ctx)
 	if err != nil {
-		return fmt.Errorf("cannot reach Docker at %s (set DOCKER_HOST): %w", cli.DaemonHost(), err)
+		return err
 	}
+	defer cli.Close()
 	log.Info("watching docker", "host", cli.DaemonHost(), "projects", cfg.Projects)
 
 	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {

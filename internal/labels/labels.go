@@ -24,6 +24,8 @@ const (
 	KeyMode     = "step.mode"
 	KeyRenew    = "step.renew"
 	KeyReload   = "step.reload"
+
+	KeyReloadUser = "step.reload.user"
 )
 
 // knownKeys is the set of labels certdock understands. Parse rejects any
@@ -32,6 +34,7 @@ const (
 var knownKeys = map[string]bool{
 	KeyEnable: true, KeyName: true, KeySANs: true, KeyDuration: true,
 	KeyOwner: true, KeyMode: true, KeyRenew: true, KeyReload: true,
+	KeyReloadUser: true,
 }
 
 // Duration limits. These are the step-ca defaults for a provisioner.
@@ -66,6 +69,7 @@ type Reload struct {
 	Kind   ReloadKind
 	Signal string   // set only for ReloadSignal, for example "SIGHUP"
 	Cmd    []string // set only for ReloadExec, for example ["pg_ctl", "reload"]
+	User   string   // ReloadExec only: user that runs Cmd; empty means the container's default user
 }
 
 // String returns the label form of r, for example "restart",
@@ -181,6 +185,17 @@ func Parse(labels map[string]string) (Config, error) {
 		}
 	}
 
+	if raw, ok := labels[KeyReloadUser]; ok {
+		switch {
+		case !strings.HasPrefix(labels[KeyReload], "exec:"):
+			errs = append(errs, fmt.Errorf("%s is only valid with %s=exec:COMMAND", KeyReloadUser, KeyReload))
+		case !validExecUser(raw):
+			errs = append(errs, fmt.Errorf("%s must be a user name or uid, optionally with :group or :gid, got %q", KeyReloadUser, raw))
+		default:
+			cfg.Reload.User = raw
+		}
+	}
+
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("labels: %w", err)
 	}
@@ -250,6 +265,32 @@ func parseReload(raw string) (Reload, error) {
 		return Reload{Kind: ReloadExec, Cmd: cmd}, nil
 	}
 	return Reload{}, fmt.Errorf("must be restart, none, signal:NAME or exec:COMMAND, got %q", raw)
+}
+
+// validExecUser reports whether s is a user for docker exec: "name",
+// "uid", "name:group" or "uid:gid". Names are looked up inside the
+// container, so they are allowed here, unlike in step.owner.
+func validExecUser(s string) bool {
+	user, group, hasGroup := strings.Cut(s, ":")
+	if !validUserPart(user) {
+		return false
+	}
+	return !hasGroup || validUserPart(group)
+}
+
+// validUserPart reports whether s is a plausible user or group name or ID:
+// 1 to 32 characters from a-z, A-Z, 0-9, ".", "_" and "-", not starting
+// with "-".
+func validUserPart(s string) bool {
+	if s == "" || len(s) > 32 || s[0] == '-' {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // parseSANs reads step.sans. Each item must be a DNS name or an IP address.

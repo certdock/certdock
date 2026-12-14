@@ -147,6 +147,30 @@ func TestParseValid(t *testing.T) {
 			},
 		},
 		{
+			name:   "reload exec with user",
+			labels: base(map[string]string{KeyReload: "exec:pg_ctl reload", KeyReloadUser: "postgres"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true, Reload: Reload{Kind: ReloadExec, Cmd: []string{"pg_ctl", "reload"}, User: "postgres"},
+			},
+		},
+		{
+			name:   "reload exec with uid:gid",
+			labels: base(map[string]string{KeyReload: "exec:nginx -s reload", KeyReloadUser: "101:101"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true, Reload: Reload{Kind: ReloadExec, Cmd: []string{"nginx", "-s", "reload"}, User: "101:101"},
+			},
+		},
+		{
+			name:   "reload exec with name:group",
+			labels: base(map[string]string{KeyReload: "exec:x", KeyReloadUser: "www-data:www-data"}),
+			want: Config{
+				Name: "app.lab.internal", SANs: []string{"app.lab.internal"},
+				Renew: true, Reload: Reload{Kind: ReloadExec, Cmd: []string{"x"}, User: "www-data:www-data"},
+			},
+		},
+		{
 			name: "labels outside step.* are ignored",
 			labels: base(map[string]string{
 				"com.docker.compose.project": "media",
@@ -253,6 +277,16 @@ func TestParseInvalid(t *testing.T) {
 		{"reload signal empty", base(map[string]string{KeyReload: "signal:"}), []string{"step.reload", "signal must be one of"}},
 		{"reload exec empty", base(map[string]string{KeyReload: "exec:"}), []string{"step.reload", "needs a command"}},
 		{"reload exec blank", base(map[string]string{KeyReload: "exec:   "}), []string{"step.reload", "needs a command"}},
+
+		// step.reload.user
+		{"reload user without exec", base(map[string]string{KeyReloadUser: "postgres"}), []string{"step.reload.user is only valid with step.reload=exec:COMMAND"}},
+		{"reload user with signal", base(map[string]string{KeyReload: "signal:SIGHUP", KeyReloadUser: "postgres"}), []string{"step.reload.user is only valid with"}},
+		{"reload user empty", base(map[string]string{KeyReload: "exec:x", KeyReloadUser: ""}), []string{"step.reload.user must be a user name or uid"}},
+		{"reload user with space", base(map[string]string{KeyReload: "exec:x", KeyReloadUser: "post gres"}), []string{"step.reload.user must be"}},
+		{"reload user empty group", base(map[string]string{KeyReload: "exec:x", KeyReloadUser: "postgres:"}), []string{"step.reload.user must be"}},
+		{"reload user leading hyphen", base(map[string]string{KeyReload: "exec:x", KeyReloadUser: "-u"}), []string{"step.reload.user must be"}},
+		{"reload user two colons", base(map[string]string{KeyReload: "exec:x", KeyReloadUser: "a:b:c"}), []string{"step.reload.user must be"}},
+		{"reload user too long", base(map[string]string{KeyReload: "exec:x", KeyReloadUser: strings.Repeat("a", 33)}), []string{"step.reload.user must be"}},
 
 		// unknown labels
 		{"unknown label", base(map[string]string{"step.sand": "x"}), []string{"unknown label step.sand"}},

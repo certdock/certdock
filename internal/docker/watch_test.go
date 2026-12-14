@@ -130,7 +130,11 @@ func message(action events.Action, id, name, project string) events.Message {
 	if project != "" {
 		attrs[LabelProject] = project
 	}
-	return events.Message{Type: events.ContainerEventType, Action: action, Actor: events.Actor{ID: id, Attributes: attrs}}
+	return events.Message{
+		Type: events.ContainerEventType, Action: action,
+		Actor:    events.Actor{ID: id, Attributes: attrs},
+		TimeNano: time.Date(2026, 12, 13, 12, 0, 0, 5, time.UTC).UnixNano(),
+	}
 }
 
 func TestRunSyncThenEvents(t *testing.T) {
@@ -159,6 +163,9 @@ func TestRunSyncThenEvents(t *testing.T) {
 		ev := next(t, got)
 		if ev.Action != Action(action) || ev.ID != "id3" || ev.Name != "app" || ev.Labels["step.enable"] != "true" {
 			t.Errorf("got %+v, want %s of id3 app", ev, action)
+		}
+		if want := time.Date(2026, 12, 13, 12, 0, 0, 5, time.UTC); !ev.Time.Equal(want) {
+			t.Errorf("Time = %v, want %v", ev.Time, want)
 		}
 	}
 	stop()
