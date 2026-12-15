@@ -130,7 +130,7 @@ func TestRenew(t *testing.T) {
 	pki := newTestPKI(t)
 	rs := newRenewServer(t, pki)
 	now := time.Now()
-	current := pki.bundleFor(t, []string{"app.lab.internal"}, []net.IP{net.IPv4(192, 168, 0, 110)},
+	current := pki.bundleFor(t, []string{"app.example.internal"}, []net.IP{net.IPv4(192, 0, 2, 10)},
 		now.Add(-time.Hour), now.Add(2*time.Hour))
 
 	got, err := renew(context.Background(), rs.client(t), current, pki.rootPEM, now)
@@ -159,10 +159,10 @@ func TestRenew(t *testing.T) {
 
 	// The renewed files must pass the same check as newly issued ones.
 	store := Store{Dir: t.TempDir()}
-	if err := store.Write("app.lab.internal", got, FileOptions{}); err != nil {
+	if err := store.Write("app.example.internal", got, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Check("app.lab.internal", []string{"app.lab.internal", "192.168.0.110"}, 3*time.Hour, pki.rootPEM, time.Now())
+	st, err := store.Check("app.example.internal", []string{"app.example.internal", "192.0.2.10"}, 3*time.Hour, pki.rootPEM, time.Now())
 	if err != nil || st.State != StateValid {
 		t.Errorf("Check = %v %q, %v; want valid", st.State, st.Reason, err)
 	}
@@ -172,9 +172,9 @@ func TestRenewErrors(t *testing.T) {
 	pki := newTestPKI(t)
 	other := newTestPKI(t)
 	now := time.Now()
-	valid := pki.bundleFor(t, []string{"app.lab.internal"}, nil, now.Add(-time.Hour), now.Add(time.Hour))
-	expired := pki.bundleFor(t, []string{"app.lab.internal"}, nil, now.Add(-2*time.Hour), now.Add(-time.Second))
-	fromOtherCA := other.bundleFor(t, []string{"app.lab.internal"}, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	valid := pki.bundleFor(t, []string{"app.example.internal"}, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	expired := pki.bundleFor(t, []string{"app.example.internal"}, nil, now.Add(-2*time.Hour), now.Add(-time.Second))
+	fromOtherCA := other.bundleFor(t, []string{"app.example.internal"}, nil, now.Add(-time.Hour), now.Add(time.Hour))
 	mismatched := &Bundle{Cert: valid.Cert, Key: fromOtherCA.Key}
 
 	tests := []struct {
@@ -213,7 +213,7 @@ func TestRenewErrors(t *testing.T) {
 func TestRenewExpiredIsErrExpired(t *testing.T) {
 	pki := newTestPKI(t)
 	now := time.Now()
-	expired := pki.bundleFor(t, []string{"app.lab.internal"}, nil, now.Add(-2*time.Hour), now)
+	expired := pki.bundleFor(t, []string{"app.example.internal"}, nil, now.Add(-2*time.Hour), now)
 
 	_, err := renew(context.Background(), nil, expired, pki.rootPEM, now)
 	if !errors.Is(err, ErrExpired) {

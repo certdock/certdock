@@ -54,8 +54,8 @@ func newTestPKI(t *testing.T) *testPKI {
 
 	leafKey := newKey(t)
 	leaf := newCert(t, &x509.Certificate{
-		Subject:     pkix.Name{CommonName: "app.lab.internal"},
-		DNSNames:    []string{"app.lab.internal"},
+		Subject:     pkix.Name{CommonName: "app.example.internal"},
+		DNSNames:    []string{"app.example.internal"},
 		NotBefore:   now,
 		NotAfter:    now.Add(12 * time.Hour),
 		KeyUsage:    x509.KeyUsageDigitalSignature,

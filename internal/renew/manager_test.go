@@ -222,8 +222,8 @@ func testTarget() Target {
 		ID:        testID,
 		Container: "app-1",
 		Config: labels.Config{
-			Name:     "app.lab.internal",
-			SANs:     []string{"app.lab.internal", "192.168.0.110"},
+			Name:     "app.example.internal",
+			SANs:     []string{"app.example.internal", "192.0.2.10"},
 			Duration: lifetime,
 			Owner:    &labels.Owner{UID: 999, GID: 998},
 			Mode:     0o640,
@@ -255,7 +255,7 @@ func TestManagerRenewsOnSchedule(t *testing.T) {
 			t.Errorf("%d new certificates, want 0", n)
 		}
 
-		wantWrite := "app.lab.internal mode=640 owner=999:998"
+		wantWrite := "app.example.internal mode=640 owner=999:998"
 		if len(e.store.Writes()) != 3 || e.store.Writes()[0] != wantWrite {
 			t.Errorf("writes = %q, want 3 times %q", e.store.Writes(), wantWrite)
 		}
@@ -335,7 +335,7 @@ func TestManagerIssuesNewCertificate(t *testing.T) {
 		{
 			name: "certificate expired",
 			setup: func(e *testEnv) {
-				e.issuer.renewErrs = []error{fmt.Errorf("renew app.lab.internal: %w", certs.ErrExpired)}
+				e.issuer.renewErrs = []error{fmt.Errorf("renew app.example.internal: %w", certs.ErrExpired)}
 			},
 			wantRenew: 1,
 			wantLog:   "certificate has expired, getting a new one",
@@ -361,7 +361,7 @@ func TestManagerIssuesNewCertificate(t *testing.T) {
 				if n := len(e.issuer.Renews()); n != tt.wantRenew {
 					t.Errorf("%d renewals, want %d", n, tt.wantRenew)
 				}
-				want := []string{"app.lab.internal [app.lab.internal 192.168.0.110] 30m0s"}
+				want := []string{"app.example.internal [app.example.internal 192.0.2.10] 30m0s"}
 				if !slices.Equal(e.issuer.IssueArgs(), want) {
 					t.Errorf("issued %q, want %q", e.issuer.IssueArgs(), want)
 				}
@@ -520,7 +520,7 @@ func TestManagerSeveralContainers(t *testing.T) {
 		defer func() { cancel(); e.m.Wait() }()
 
 		a, b := testTarget(), testTarget()
-		b.ID, b.Container, b.Config.Name = "b"+testID[1:], "other-1", "other.lab.internal"
+		b.ID, b.Container, b.Config.Name = "b"+testID[1:], "other-1", "other.example.internal"
 		e.startTarget(ctx, a)
 		advance(10 * time.Minute)
 		e.startTarget(ctx, b)
@@ -658,7 +658,7 @@ func TestManagerWaitsForLock(t *testing.T) {
 		e.startTarget(ctx, testTarget())
 		advance(19 * time.Minute)
 		// Another task (the daemon) works on the same files.
-		unlock, err := e.locks.Lock(ctx, "app.lab.internal")
+		unlock, err := e.locks.Lock(ctx, "app.example.internal")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -690,7 +690,7 @@ func TestManagerMetrics(t *testing.T) {
 		rec := httptest.NewRecorder()
 		e.m.Metrics.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 		for _, want := range []string{
-			`certdock_certificate_expiration_timestamp_seconds{name="app.lab.internal"}`,
+			`certdock_certificate_expiration_timestamp_seconds{name="app.example.internal"}`,
 			`certdock_failures_total{operation="renew"} 1`,
 			`certdock_failures_total{operation="reload"} 1`,
 		} {

@@ -13,10 +13,10 @@ services:
     image: nginx:alpine
     labels:
       step.enable: "true"
-      step.name: app.lab.internal
+      step.name: app.example.internal
       step.reload: signal:SIGHUP   # optional; the default is a restart
     volumes:
-      - /srv/certdock/certs/app.lab.internal:/var/run/autocert.step.sm:ro
+      - /srv/certdock/certs/app.example.internal:/var/run/autocert.step.sm:ro
 ```
 
 It does for plain Docker what
@@ -39,14 +39,14 @@ You need:
 
 - Docker with Compose on a Linux host.
 - A running step-ca that the host's containers can reach, for example
-  `https://ca.lab.internal:9443`. Do not put a proxy that ends TLS in front of
+  `https://ca.example.internal:9443`. Do not put a proxy that ends TLS in front of
   it: renewals use mutual TLS.
 - The [`step` CLI](https://smallstep.com/docs/step-cli/installation/), set up
   for your CA with `step ca bootstrap`.
 
-The examples use the domain `lab.internal`. If your CA policy does not allow
-that domain, change `hello.lab.internal` in `examples/compose.yaml` and
-`client.lab.internal` below.
+The examples use the domain `example.internal`. If your CA policy does not allow
+that domain, change `hello.example.internal` in `examples/compose.yaml` and
+`client.example.internal` below.
 
 **1. Get certdock and create its credentials.** certdock gets its own
 provisioner, so that you can limit or remove it later.
@@ -72,7 +72,7 @@ and restart step-ca.
 ```sh
 cat > .env <<END
 DOCKER_GID=$(getent group docker | cut -d: -f3)
-CERTDOCK_CA_URL=https://ca.lab.internal:9443
+CERTDOCK_CA_URL=https://ca.example.internal:9443
 END
 
 docker compose up -d --build
@@ -89,16 +89,16 @@ docker compose -f examples/compose.yaml up -d
 **4. Connect to it.** Get a certificate for the client, then use it:
 
 ```sh
-docker compose run --rm certdock issue --name client.lab.internal --duration 1h
+docker compose run --rm certdock issue --name client.example.internal --duration 1h
 
-certs=/srv/certdock/certs/client.lab.internal
-sudo curl --resolve hello.lab.internal:8443:127.0.0.1 \
+certs=/srv/certdock/certs/client.example.internal
+sudo curl --resolve hello.example.internal:8443:127.0.0.1 \
   --cacert $certs/root.crt --cert $certs/site.crt --key $certs/site.key \
-  https://hello.lab.internal:8443/
+  https://hello.example.internal:8443/
 ```
 
 ```
-Hello, client.lab.internal!
+Hello, client.example.internal!
 ```
 
 Before you use certdock for real services, [limit the names](#limit-the-names)
@@ -171,7 +171,7 @@ database sets up its files can damage them. With a valid certificate in place,
 there is no restart. Use the same values as in the labels:
 
 ```sh
-docker compose run --rm certdock issue --name db.lab.internal --owner 999:999
+docker compose run --rm certdock issue --name db.example.internal --owner 999:999
 ```
 
 ### Example: PostgreSQL
@@ -191,12 +191,12 @@ services:
       - -cssl_key_file=/var/run/autocert.step.sm/site.key
     labels:
       step.enable: "true"
-      step.name: db.lab.internal
+      step.name: db.example.internal
       step.owner: "999:999"          # the postgres user in this image
       step.reload: signal:SIGHUP
     volumes:
       - data:/var/lib/postgresql
-      - /srv/certdock/certs/db.lab.internal:/var/run/autocert.step.sm:ro
+      - /srv/certdock/certs/db.example.internal:/var/run/autocert.step.sm:ro
 
 volumes:
   data:
@@ -280,13 +280,13 @@ your CA allows. By default, step-ca allows all names. Limit them with a policy:
 
 ```sh
 step ca policy authority x509 allow dns step
-step ca policy authority x509 allow dns "*.lab.internal"
+step ca policy authority x509 allow dns "*.example.internal"
 ```
 
 The policy applies to **all** provisioners of the CA, not only to certdock, so
 include every name that you use. The first rule is for the default CA
 administrator, `step`; without it you could lock yourself out. IP addresses in
-`step.sans` need a rule too, for example `allow ip 192.168.1.10`. These
+`step.sans` need a rule too, for example `allow ip 192.0.2.10`. These
 commands need remote management. Without it, set the
 [policy](https://smallstep.com/docs/step-ca/policies/) in `ca.json`.
 

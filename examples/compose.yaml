@@ -11,8 +11,8 @@ services:
       - "8443:443"
     labels:
       step.enable: "true"
-      step.name: hello.lab.internal
+      step.name: hello.example.internal
       step.reload: signal:SIGHUP
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ${CERT_DIR:-/srv/certdock/certs}/hello.lab.internal:/var/run/autocert.step.sm:ro
+      - ${CERT_DIR:-/srv/certdock/certs}/hello.example.internal:/var/run/autocert.step.sm:ro

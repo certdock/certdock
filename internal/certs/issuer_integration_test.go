@@ -15,7 +15,7 @@ import (
 // step-ca. It runs only with CERTDOCK_INTEGRATION=1 and the CERTDOCK_CA_URL,
 // CERTDOCK_ROOT, CERTDOCK_PROVISIONER and CERTDOCK_PASSWORD_FILE variables.
 // CERTDOCK_TEST_NAME sets the certificate name (default
-// certdock-test.lab.internal); the CA policy must allow it.
+// certdock-test.example.internal); the CA policy must allow it.
 func TestIntegrationIssueRenew(t *testing.T) {
 	if os.Getenv("CERTDOCK_INTEGRATION") != "1" {
 		t.Skip("set CERTDOCK_INTEGRATION=1 to run")
@@ -34,7 +34,7 @@ func TestIntegrationIssueRenew(t *testing.T) {
 	password = bytes.TrimRight(password, "\r\n")
 	name := os.Getenv("CERTDOCK_TEST_NAME")
 	if name == "" {
-		name = "certdock-test.lab.internal"
+		name = "certdock-test.example.internal"
 	}
 
 	iss, err := NewIssuer(env("CERTDOCK_CA_URL"), env("CERTDOCK_ROOT"), env("CERTDOCK_PROVISIONER"), password)

@@ -12,13 +12,13 @@ func TestLocks(t *testing.T) {
 		var l Locks
 		ctx := context.Background()
 
-		unlockA, err := l.Lock(ctx, "a.lab.internal")
+		unlockA, err := l.Lock(ctx, "a.example.internal")
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		// Another name is not blocked.
-		unlockB, err := l.Lock(ctx, "b.lab.internal")
+		unlockB, err := l.Lock(ctx, "b.example.internal")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -27,7 +27,7 @@ func TestLocks(t *testing.T) {
 		// The same name waits until it is unlocked.
 		got := make(chan struct{})
 		go func() {
-			unlock, err := l.Lock(ctx, "a.lab.internal")
+			unlock, err := l.Lock(ctx, "a.example.internal")
 			if err != nil {
 				t.Error(err)
 				return
@@ -55,7 +55,7 @@ func TestLocks(t *testing.T) {
 func TestLocksCanceled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var l Locks
-		unlock, err := l.Lock(context.Background(), "a.lab.internal")
+		unlock, err := l.Lock(context.Background(), "a.example.internal")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +64,7 @@ func TestLocksCanceled(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error)
 		go func() {
-			_, err := l.Lock(ctx, "a.lab.internal")
+			_, err := l.Lock(ctx, "a.example.internal")
 			done <- err
 		}()
 		synctest.Wait()

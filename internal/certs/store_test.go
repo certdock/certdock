@@ -31,10 +31,10 @@ func TestStoreWrite(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := Store{Dir: t.TempDir()}
-			if err := s.Write("app.lab.internal", b, tt.opts); err != nil {
+			if err := s.Write("app.example.internal", b, tt.opts); err != nil {
 				t.Fatalf("Write() error = %v", err)
 			}
-			dir := s.Path("app.lab.internal")
+			dir := s.Path("app.example.internal")
 
 			checkMode(t, dir, dirMode|os.ModeDir)
 			checkMode(t, filepath.Join(dir, CertFile), tt.wantCert)
@@ -60,15 +60,15 @@ func TestStoreWriteReplaces(t *testing.T) {
 	first := newTestPKI(t).bundle(t)
 	second := newTestPKI(t).bundle(t)
 
-	if err := s.Write("app.lab.internal", first, FileOptions{}); err != nil {
+	if err := s.Write("app.example.internal", first, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	// A folder left with a looser mode is tightened again.
-	dir := s.Path("app.lab.internal")
+	dir := s.Path("app.example.internal")
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Write("app.lab.internal", second, FileOptions{}); err != nil {
+	if err := s.Write("app.example.internal", second, FileOptions{}); err != nil {
 		t.Fatalf("second Write() error = %v", err)
 	}
 
@@ -110,18 +110,18 @@ func TestStoreWriteKeepsOldFilesOnError(t *testing.T) {
 	}
 	s := Store{Dir: t.TempDir()}
 	first := newTestPKI(t).bundle(t)
-	if err := s.Write("app.lab.internal", first, FileOptions{}); err != nil {
+	if err := s.Write("app.example.internal", first, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Changing the owner to another user needs root, so this write fails
 	// after the folder exists and before any file is replaced.
 	other := &labels.Owner{UID: os.Getuid() + 1, GID: os.Getgid()}
-	if err := s.Write("app.lab.internal", newTestPKI(t).bundle(t), FileOptions{Owner: other}); err == nil {
+	if err := s.Write("app.example.internal", newTestPKI(t).bundle(t), FileOptions{Owner: other}); err == nil {
 		t.Fatal("Write() with another owner error = nil, want a permission error")
 	}
 
-	dir := s.Path("app.lab.internal")
+	dir := s.Path("app.example.internal")
 	checkContent(t, filepath.Join(dir, CertFile), first.Cert)
 	checkContent(t, filepath.Join(dir, KeyFile), first.Key)
 	checkNoTempFiles(t, dir)
@@ -181,11 +181,11 @@ func TestStoreLoad(t *testing.T) {
 	pki := newTestPKI(t)
 	b := pki.bundle(t)
 	store := Store{Dir: t.TempDir()}
-	if err := store.Write("app.lab.internal", b, FileOptions{}); err != nil {
+	if err := store.Write("app.example.internal", b, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := store.Load("app.lab.internal")
+	got, err := store.Load("app.example.internal")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,16 +200,16 @@ func TestStoreLoad(t *testing.T) {
 func TestStoreLoadErrors(t *testing.T) {
 	pki := newTestPKI(t)
 	store := Store{Dir: t.TempDir()}
-	if err := store.Write("app.lab.internal", pki.bundle(t), FileOptions{}); err != nil {
+	if err := store.Write("app.example.internal", pki.bundle(t), FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	other := newTestPKI(t).bundle(t)
-	writeFile(t, filepath.Join(store.Path("app.lab.internal"), KeyFile), other.Key)
+	writeFile(t, filepath.Join(store.Path("app.example.internal"), KeyFile), other.Key)
 
-	if _, err := store.Load("app.lab.internal"); err == nil || !strings.Contains(err.Error(), "do not match") {
+	if _, err := store.Load("app.example.internal"); err == nil || !strings.Contains(err.Error(), "do not match") {
 		t.Errorf("mismatched key: error = %v, want a mismatch error", err)
 	}
-	if _, err := store.Load("missing.lab.internal"); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := store.Load("missing.example.internal"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("missing folder: error = %v, want fs.ErrNotExist", err)
 	}
 	if _, err := store.Load("../x"); err == nil {

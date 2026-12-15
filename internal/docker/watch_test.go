@@ -118,7 +118,7 @@ func none(t *testing.T, got <-chan Event) {
 func discard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func summary(id, name, project string) container.Summary {
-	l := map[string]string{"step.enable": "true", "step.name": name + ".lab.internal"}
+	l := map[string]string{"step.enable": "true", "step.name": name + ".example.internal"}
 	if project != "" {
 		l[LabelProject] = project
 	}
@@ -153,7 +153,7 @@ func TestRunSyncThenEvents(t *testing.T) {
 		if ev.Action != want.action || ev.ID != want.id || ev.Name != want.name {
 			t.Errorf("got %s %s %s, want %s %s %s", ev.Action, ev.ID, ev.Name, want.action, want.id, want.name)
 		}
-		if ev.Labels["step.name"] != want.name+".lab.internal" {
+		if ev.Labels["step.name"] != want.name+".example.internal" {
 			t.Errorf("%s: labels = %v", ev.Name, ev.Labels)
 		}
 	}

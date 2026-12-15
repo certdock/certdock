@@ -14,10 +14,10 @@ func TestCheck(t *testing.T) {
 	other := newTestPKI(t) // a different CA
 	now := time.Now()
 	hour := time.Hour
-	name := "app.lab.internal"
+	name := "app.example.internal"
 
 	good := p.bundleFor(t, []string{name}, nil, now.Add(-hour), now.Add(hour))
-	withIP := p.bundleFor(t, []string{name}, []net.IP{net.ParseIP("192.168.0.110")}, now.Add(-hour), now.Add(hour))
+	withIP := p.bundleFor(t, []string{name}, []net.IP{net.ParseIP("192.0.2.10")}, now.Add(-hour), now.Add(hour))
 	withIPv6 := p.bundleFor(t, []string{name}, []net.IP{net.ParseIP("fd00::10")}, now.Add(-hour), now.Add(hour))
 	expired := p.bundleFor(t, []string{name}, nil, now.Add(-2*hour), now.Add(-hour))
 	notYet := p.bundleFor(t, []string{name}, nil, now.Add(hour), now.Add(2*hour))
@@ -40,8 +40,8 @@ func TestCheck(t *testing.T) {
 		wantReason string
 	}{
 		{"valid", good, nil, []string{name}, p.rootPEM, StateValid, ""},
-		{"valid with IP", withIP, nil, []string{name, "192.168.0.110"}, p.rootPEM, StateValid, ""},
-		{"SAN order and case do not matter", withIP, nil, []string{"192.168.0.110", "App.lab.internal"}, p.rootPEM, StateValid, ""},
+		{"valid with IP", withIP, nil, []string{name, "192.0.2.10"}, p.rootPEM, StateValid, ""},
+		{"SAN order and case do not matter", withIP, nil, []string{"192.0.2.10", "App.example.internal"}, p.rootPEM, StateValid, ""},
 		{"IPv6 in another form", withIPv6, nil, []string{name, "FD00:0:0::10"}, p.rootPEM, StateValid, ""},
 		{"root file without final newline", good, func(dir string) {
 			writeFile(t, filepath.Join(dir, RootFile), []byte(strings.TrimSpace(string(p.rootPEM))))
@@ -55,7 +55,7 @@ func TestCheck(t *testing.T) {
 		{"certificate is garbage", good, func(dir string) { writeFile(t, filepath.Join(dir, CertFile), []byte("x")) }, []string{name}, p.rootPEM, StateInvalid, "cannot be read"},
 		{"expired", expired, nil, []string{name}, p.rootPEM, StateInvalid, "certificate expired"},
 		{"not valid yet", notYet, nil, []string{name}, p.rootPEM, StateInvalid, "does not chain"},
-		{"SAN added in labels", good, nil, []string{name, "192.168.0.110"}, p.rootPEM, StateInvalid, "SANs are app.lab.internal, labels want 192.168.0.110,app.lab.internal"},
+		{"SAN added in labels", good, nil, []string{name, "192.0.2.10"}, p.rootPEM, StateInvalid, "SANs are app.example.internal, labels want 192.0.2.10,app.example.internal"},
 		{"SAN removed from labels", withIP, nil, []string{name}, p.rootPEM, StateInvalid, "SANs are"},
 		{"root.crt from another CA", &otherRoot, nil, []string{name}, p.rootPEM, StateInvalid, "root.crt is not the current root CA"},
 		{"CA was replaced", good, nil, []string{name}, other.rootPEM, StateInvalid, "root.crt is not the current root CA"},
@@ -116,13 +116,13 @@ func TestCheckErrors(t *testing.T) {
 			t.Skip("root can read any file")
 		}
 		s := Store{Dir: t.TempDir()}
-		if err := s.Write("app.lab.internal", b, FileOptions{}); err != nil {
+		if err := s.Write("app.example.internal", b, FileOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(filepath.Join(s.Path("app.lab.internal"), KeyFile), 0); err != nil {
+		if err := os.Chmod(filepath.Join(s.Path("app.example.internal"), KeyFile), 0); err != nil {
 			t.Fatal(err)
 		}
-		_, err := s.Check("app.lab.internal", []string{"app.lab.internal"}, 0, p.rootPEM, time.Now())
+		_, err := s.Check("app.example.internal", []string{"app.example.internal"}, 0, p.rootPEM, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "permission denied") {
 			t.Errorf("Check() error = %v, want permission denied", err)
 		}
@@ -130,11 +130,11 @@ func TestCheckErrors(t *testing.T) {
 
 	t.Run("current root is not PEM", func(t *testing.T) {
 		s := Store{Dir: t.TempDir()}
-		if err := s.Write("app.lab.internal", b, FileOptions{}); err != nil {
+		if err := s.Write("app.example.internal", b, FileOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, filepath.Join(s.Path("app.lab.internal"), RootFile), []byte("x"))
-		_, err := s.Check("app.lab.internal", []string{"app.lab.internal"}, 0, []byte("x"), time.Now())
+		writeFile(t, filepath.Join(s.Path("app.example.internal"), RootFile), []byte("x"))
+		_, err := s.Check("app.example.internal", []string{"app.example.internal"}, 0, []byte("x"), time.Now())
 		if err == nil {
 			t.Error("Check() error = nil, want an error")
 		}
@@ -159,7 +159,7 @@ func writeFile(t *testing.T, path string, data []byte) {
 func TestCheckDuration(t *testing.T) {
 	p := newTestPKI(t)
 	now := time.Now().Truncate(time.Second)
-	name := "app.lab.internal"
+	name := "app.example.internal"
 	m := time.Minute
 
 	tests := []struct {

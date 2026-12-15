@@ -91,7 +91,7 @@ func (f *fakeRenewer) Stop(id string) {
 func renewerOf(d *Daemon) *fakeRenewer { return d.renewer.(*fakeRenewer) }
 
 func testLabels(extra map[string]string) map[string]string {
-	l := map[string]string{"step.enable": "true", "step.name": "app.lab.internal", "name": "app-1", "image": "x"}
+	l := map[string]string{"step.enable": "true", "step.name": "app.example.internal", "name": "app-1", "image": "x"}
 	for k, v := range extra {
 		l[k] = v
 	}
@@ -215,9 +215,9 @@ func TestHandle(t *testing.T) {
 				wantStops = []string{"c1"}
 			case tt.action == docker.ActionCreate: // renewed from the start event on
 			case tt.wantIssue:
-				wantStarts = []string{"c1 app-1 app.lab.internal until 12:00:00"} // new certificate, t0 + 24h
+				wantStarts = []string{"c1 app-1 app.example.internal until 12:00:00"} // new certificate, t0 + 24h
 			case !tt.wantNoCheck:
-				wantStarts = []string{"c1 app-1 app.lab.internal until 13:00:00"} // valid certificate, t0 + 1h
+				wantStarts = []string{"c1 app-1 app.example.internal until 13:00:00"} // valid certificate, t0 + 1h
 			}
 			if !slices.Equal(r.starts, wantStarts) || !slices.Equal(r.stops, wantStops) {
 				t.Errorf("renewal starts %q, stops %q; want %q, %q", r.starts, r.stops, wantStarts, wantStops)
@@ -232,16 +232,16 @@ func TestHandlePassesSettings(t *testing.T) {
 	d, _ := newTest(store, issuer, &fakeReloader{})
 
 	d.Handle(context.Background(), docker.Event{Action: docker.ActionCreate, ID: "c1", Labels: testLabels(map[string]string{
-		"step.sans":     "app.lab.internal,192.168.0.110",
+		"step.sans":     "app.example.internal,192.0.2.10",
 		"step.duration": "1h",
 		"step.owner":    "999:998",
 		"step.mode":     "0640",
 	})})
 
-	if want := []string{"app.lab.internal app.lab.internal,192.168.0.110 1h0m0s root"}; !reflect.DeepEqual(store.checked, want) {
+	if want := []string{"app.example.internal app.example.internal,192.0.2.10 1h0m0s root"}; !reflect.DeepEqual(store.checked, want) {
 		t.Errorf("Check() called with %v, want %v", store.checked, want)
 	}
-	if want := []string{"issue app.lab.internal app.lab.internal,192.168.0.110 1h0m0s"}; !reflect.DeepEqual(issuer.calls, want) {
+	if want := []string{"issue app.example.internal app.example.internal,192.0.2.10 1h0m0s"}; !reflect.DeepEqual(issuer.calls, want) {
 		t.Errorf("Issue() called with %v, want %v", issuer.calls, want)
 	}
 	want := certs.FileOptions{Mode: 0o640, Owner: &labels.Owner{UID: 999, GID: 998}}
@@ -420,7 +420,7 @@ func TestHandleWaitsForLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &fakeStore{status: valid}
 		d, _ := newTest(store, &fakeIssuer{}, &fakeReloader{})
-		unlock, err := d.locks.Lock(context.Background(), "app.lab.internal")
+		unlock, err := d.locks.Lock(context.Background(), "app.example.internal")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,7 +448,7 @@ func TestHandleWaitsForLock(t *testing.T) {
 func TestHandleCanceledWhileWaitingForLock(t *testing.T) {
 	store := &fakeStore{status: missing}
 	d, logs := newTest(store, &fakeIssuer{}, &fakeReloader{})
-	unlock, err := d.locks.Lock(context.Background(), "app.lab.internal")
+	unlock, err := d.locks.Lock(context.Background(), "app.example.internal")
 	if err != nil {
 		t.Fatal(err)
 	}
