@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -20,6 +21,7 @@ const (
 	EnvCertDir      = "CERTDOCK_CERT_DIR"
 	EnvProjects     = "CERTDOCK_PROJECTS"
 	EnvLogLevel     = "CERTDOCK_LOG_LEVEL"
+	EnvAllowExec    = "CERTDOCK_ALLOW_EXEC"
 )
 
 var logLevels = []string{"debug", "info", "warn", "error"}
@@ -33,6 +35,7 @@ type Config struct {
 	CertDir      string   // base folder for certificate folders
 	Projects     []string // if set, manage only these Compose projects
 	LogLevel     string   // debug, info, warn or error
+	AllowExec    bool     // allow step.reload=exec:; off by default
 }
 
 // Load reads the configuration from the environment. It returns one error
@@ -83,6 +86,13 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			errs = append(errs, fmt.Errorf("%s must be an https:// URL, got %q", EnvCAURL, cfg.CAURL))
 		}
+	}
+	if raw := strings.TrimSpace(getenv(EnvAllowExec)); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s must be true or false, got %q", EnvAllowExec, raw))
+		}
+		cfg.AllowExec = v
 	}
 	if !slices.Contains(logLevels, cfg.LogLevel) {
 		errs = append(errs, fmt.Errorf("%s must be one of %s, got %q", EnvLogLevel, strings.Join(logLevels, ", "), cfg.LogLevel))

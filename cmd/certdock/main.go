@@ -121,13 +121,17 @@ func runDaemon(args []string) error {
 
 	log.Info("certdock started",
 		"ca", cfg.CAURL, "provisioner", cfg.Provisioner, "cert_dir", cfg.CertDir,
-		"docker", cli.DaemonHost(), "projects", cfg.Projects)
+		"docker", cli.DaemonHost(), "projects", cfg.Projects, "allow_exec", cfg.AllowExec)
+	if cfg.AllowExec {
+		log.Warn("exec reloads are on (CERTDOCK_ALLOW_EXEC=true): certdock can run commands in containers, which gives it root access to the host")
+	}
 
 	store := certs.Store{Dir: cfg.CertDir}
 	reloader := docker.NewReloader(cli)
 	locks := &certs.Locks{}
 	renewals := renew.NewManager(issuer, store, reloader, locks, log)
 	d := daemon.New(issuer, store, reloader, renewals, locks, log)
+	d.AllowExec = cfg.AllowExec
 
 	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {
 		d.Dispatch(ctx, ev)

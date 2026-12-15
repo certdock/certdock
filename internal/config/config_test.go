@@ -45,6 +45,24 @@ func TestLoad(t *testing.T) {
 				CertDir: "/certs", Projects: []string{"media", "infra"}, LogLevel: "debug",
 			},
 		},
+		{
+			name:   "exec allowed",
+			change: map[string]string{EnvAllowExec: " true "},
+			want: Config{
+				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
+				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
+				CertDir: "/certs", LogLevel: "info", AllowExec: true,
+			},
+		},
+		{
+			name:   "exec not allowed",
+			change: map[string]string{EnvAllowExec: "false"},
+			want: Config{
+				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
+				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
+				CertDir: "/certs", LogLevel: "info",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -76,6 +94,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"http URL", map[string]string{EnvCAURL: "http://ca.example.internal"}, []string{"must be an https:// URL"}},
 		{"URL without host", map[string]string{EnvCAURL: "https://"}, []string{"must be an https:// URL"}},
 		{"bad log level", map[string]string{EnvLogLevel: "verbose"}, []string{"CERTDOCK_LOG_LEVEL must be one of"}},
+		{"bad allow exec", map[string]string{EnvAllowExec: "yes"}, []string{`CERTDOCK_ALLOW_EXEC must be true or false, got "yes"`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

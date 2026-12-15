@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -17,6 +18,9 @@ import (
 
 // IssueTimeout limits getting one certificate from the CA.
 const IssueTimeout = time.Minute
+
+// errExecOff is the error for a step.reload=exec: label while exec is off.
+var errExecOff = errors.New("step.reload=exec: is turned off (CERTDOCK_ALLOW_EXEC=false); use signal: or restart")
 
 // Issuer gets certificates. *certs.Issuer implements it.
 type Issuer interface {
@@ -53,6 +57,10 @@ var (
 
 // Daemon handles container events.
 type Daemon struct {
+	// AllowExec allows step.reload=exec:. If it is false, containers with
+	// that label are skipped, before any call to the CA.
+	AllowExec bool
+
 	issuer   Issuer
 	store    Store
 	reloader Reloader
@@ -155,6 +163,10 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) {
 	cfg, err := labels.Parse(ev.Labels)
 	if err != nil {
 		log.Error("invalid labels, skipping container", "error", err)
+		return
+	}
+	if cfg.Reload.Kind == labels.ReloadExec && !d.AllowExec {
+		log.Error("invalid labels, skipping container", "error", errExecOff)
 		return
 	}
 	log = log.With("name", cfg.Name)

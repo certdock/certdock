@@ -363,6 +363,33 @@ func TestIssueFailedOnCreate(t *testing.T) {
 	}
 }
 
+func TestHandleExecOff(t *testing.T) {
+	execLabels := testLabels(map[string]string{"step.reload": "exec:nginx -s reload"})
+	ev := docker.Event{Action: docker.ActionSync, ID: "c1", Labels: execLabels}
+
+	store := &fakeStore{status: missing}
+	issuer := &fakeIssuer{}
+	d, logs := newTest(store, issuer, &fakeReloader{})
+	d.Handle(context.Background(), ev)
+
+	if len(store.checked) != 0 || len(issuer.calls) != 0 || len(renewerOf(d).starts) != 0 {
+		t.Errorf("checked %v, issued %v, renewals %v; want none", store.checked, issuer.calls, renewerOf(d).starts)
+	}
+	if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "CERTDOCK_ALLOW_EXEC=false") {
+		t.Errorf("logs:\n%s", logs)
+	}
+
+	// With exec allowed, the container is handled.
+	store = &fakeStore{status: invalid}
+	reloader := &fakeReloader{}
+	d, _ = newTest(store, &fakeIssuer{}, reloader)
+	d.AllowExec = true
+	d.Handle(context.Background(), ev)
+	if want := []string{"reload c1 exec:nginx -s reload"}; !reflect.DeepEqual(reloader.calls, want) {
+		t.Errorf("reloader calls = %v, want %v", reloader.calls, want)
+	}
+}
+
 func TestShortID(t *testing.T) {
 	if got := shortID("0123456789abcdef"); got != "0123456789ab" {
 		t.Errorf("shortID() = %q", got)
