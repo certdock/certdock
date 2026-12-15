@@ -47,6 +47,7 @@ services:
       CERTDOCK_CERT_DIR: /certs
       CERTDOCK_PROJECTS: ${CERTDOCK_PROJECTS:-}
       CERTDOCK_LOG_LEVEL: ${CERTDOCK_LOG_LEVEL:-info}
+      CERTDOCK_LOG_FORMAT: ${CERTDOCK_LOG_FORMAT:-json}
     read_only: true
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]

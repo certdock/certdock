@@ -21,10 +21,14 @@ const (
 	EnvCertDir      = "CERTDOCK_CERT_DIR"
 	EnvProjects     = "CERTDOCK_PROJECTS"
 	EnvLogLevel     = "CERTDOCK_LOG_LEVEL"
+	EnvLogFormat    = "CERTDOCK_LOG_FORMAT"
 	EnvAllowExec    = "CERTDOCK_ALLOW_EXEC"
 )
 
-var logLevels = []string{"debug", "info", "warn", "error"}
+var (
+	logLevels  = []string{"debug", "info", "warn", "error"}
+	logFormats = []string{"json", "text"}
+)
 
 // Config holds certdock's settings.
 type Config struct {
@@ -35,6 +39,7 @@ type Config struct {
 	CertDir      string   // base folder for certificate folders
 	Projects     []string // if set, manage only these Compose projects
 	LogLevel     string   // debug, info, warn or error
+	LogFormat    string   // json or text
 	AllowExec    bool     // allow step.reload=exec:; off by default
 }
 
@@ -45,7 +50,7 @@ func Load() (Config, error) {
 }
 
 // LoadWithoutCA reads only the settings that do not concern step-ca:
-// CERTDOCK_PROJECTS and CERTDOCK_LOG_LEVEL. Commands that do not issue
+// CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL and CERTDOCK_LOG_FORMAT. Commands that do not issue
 // certificates use it.
 func LoadWithoutCA() (Config, error) {
 	return load(os.Getenv, false)
@@ -62,9 +67,13 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		CertDir:      strings.TrimSpace(getenv(EnvCertDir)),
 		Projects:     splitList(getenv(EnvProjects)),
 		LogLevel:     strings.ToLower(strings.TrimSpace(getenv(EnvLogLevel))),
+		LogFormat:    strings.ToLower(strings.TrimSpace(getenv(EnvLogFormat))),
 	}
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
+	}
+	if cfg.LogFormat == "" {
+		cfg.LogFormat = "json"
 	}
 
 	var errs []error
@@ -96,6 +105,9 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 	}
 	if !slices.Contains(logLevels, cfg.LogLevel) {
 		errs = append(errs, fmt.Errorf("%s must be one of %s, got %q", EnvLogLevel, strings.Join(logLevels, ", "), cfg.LogLevel))
+	}
+	if !slices.Contains(logFormats, cfg.LogFormat) {
+		errs = append(errs, fmt.Errorf("%s must be one of %s, got %q", EnvLogFormat, strings.Join(logFormats, ", "), cfg.LogFormat))
 	}
 
 	if err := errors.Join(errs...); err != nil {

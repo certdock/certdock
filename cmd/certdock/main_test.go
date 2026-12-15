@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -52,5 +54,40 @@ func TestDescribe(t *testing.T) {
 				t.Error("describe() returned more than one line")
 			}
 		})
+	}
+}
+
+func TestNewLogger(t *testing.T) {
+	var buf bytes.Buffer
+	log := newLogger(&buf, "info", "json")
+	log.Debug("hidden")
+	log.Info("certificate written", "name", "app.example.internal")
+
+	var rec map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatalf("output %q is not one JSON object: %v", buf.String(), err)
+	}
+	for key, want := range map[string]string{"level": "INFO", "msg": "certificate written", "name": "app.example.internal"} {
+		if rec[key] != want {
+			t.Errorf("%s = %v, want %q", key, rec[key], want)
+		}
+	}
+	if _, ok := rec["time"]; !ok {
+		t.Error("no time field")
+	}
+
+	buf.Reset()
+	log = newLogger(&buf, "debug", "text")
+	log.Debug("shown", "name", "app.example.internal")
+	if got := buf.String(); !strings.Contains(got, `level=DEBUG msg=shown name=app.example.internal`) {
+		t.Errorf("text output = %q", got)
+	}
+
+	buf.Reset()
+	log = newLogger(&buf, "bogus", "json")
+	log.Debug("hidden")
+	log.Info("shown")
+	if got := buf.String(); strings.Contains(got, "hidden") || !strings.Contains(got, "shown") {
+		t.Errorf("invalid level should fall back to info, output = %q", got)
 	}
 }

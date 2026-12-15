@@ -76,7 +76,7 @@ Run "certdock <command> -h" for the options of a command.
 Settings (environment variables):
   CERTDOCK_CA_URL, CERTDOCK_ROOT, CERTDOCK_PROVISIONER,
   CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (run, issue)
-  CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL
+  CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL, CERTDOCK_LOG_FORMAT (json or text)
   DOCKER_HOST (default unix:///var/run/docker.sock)
 `)
 }
@@ -98,7 +98,7 @@ func runDaemon(args []string) error {
 	if err != nil {
 		return err
 	}
-	log := newLogger(cfg.LogLevel)
+	log := newLogger(os.Stderr, cfg.LogLevel, cfg.LogFormat)
 	password, err := cfg.Password()
 	if err != nil {
 		return err
@@ -256,7 +256,7 @@ func watch(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	log := newLogger(cfg.LogLevel)
+	log := newLogger(os.Stderr, cfg.LogLevel, cfg.LogFormat)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -299,12 +299,17 @@ func describe(ev docker.Event, now time.Time) string {
 		head, c.Name, strings.Join(c.SANs, ","), duration, c.Renew, c.Reload)
 }
 
-// newLogger returns a text logger on stderr. level is one of debug, info,
-// warn or error; config.Load has already checked it.
-func newLogger(level string) *slog.Logger {
+// newLogger returns a logger that writes to w. level is one of debug, info,
+// warn or error, and format is json or text; config.Load has already
+// checked both.
+func newLogger(w io.Writer, level, format string) *slog.Logger {
 	var l slog.Level
 	if err := l.UnmarshalText([]byte(level)); err != nil {
 		l = slog.LevelInfo
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
+	opts := &slog.HandlerOptions{Level: l}
+	if format == "text" {
+		return slog.New(slog.NewTextHandler(w, opts))
+	}
+	return slog.New(slog.NewJSONHandler(w, opts))
 }

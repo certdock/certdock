@@ -33,7 +33,7 @@ func TestLoad(t *testing.T) {
 			want: Config{
 				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
 				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
-				CertDir: "/certs", LogLevel: "info",
+				CertDir: "/certs", LogLevel: "info", LogFormat: "json",
 			},
 		},
 		{
@@ -42,7 +42,16 @@ func TestLoad(t *testing.T) {
 			want: Config{
 				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
 				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
-				CertDir: "/certs", Projects: []string{"media", "infra"}, LogLevel: "debug",
+				CertDir: "/certs", Projects: []string{"media", "infra"}, LogLevel: "debug", LogFormat: "json",
+			},
+		},
+		{
+			name:   "text logs",
+			change: map[string]string{EnvLogFormat: " Text "},
+			want: Config{
+				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
+				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
+				CertDir: "/certs", LogLevel: "info", LogFormat: "text",
 			},
 		},
 		{
@@ -51,7 +60,7 @@ func TestLoad(t *testing.T) {
 			want: Config{
 				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
 				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
-				CertDir: "/certs", LogLevel: "info", AllowExec: true,
+				CertDir: "/certs", LogLevel: "info", LogFormat: "json", AllowExec: true,
 			},
 		},
 		{
@@ -60,7 +69,7 @@ func TestLoad(t *testing.T) {
 			want: Config{
 				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
 				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
-				CertDir: "/certs", LogLevel: "info",
+				CertDir: "/certs", LogLevel: "info", LogFormat: "json",
 			},
 		},
 	}
@@ -94,6 +103,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"http URL", map[string]string{EnvCAURL: "http://ca.example.internal"}, []string{"must be an https:// URL"}},
 		{"URL without host", map[string]string{EnvCAURL: "https://"}, []string{"must be an https:// URL"}},
 		{"bad log level", map[string]string{EnvLogLevel: "verbose"}, []string{"CERTDOCK_LOG_LEVEL must be one of"}},
+		{"bad log format", map[string]string{EnvLogFormat: "yaml"}, []string{`CERTDOCK_LOG_FORMAT must be one of json, text, got "yaml"`}},
 		{"bad allow exec", map[string]string{EnvAllowExec: "yes"}, []string{`CERTDOCK_ALLOW_EXEC must be true or false, got "yes"`}},
 	}
 	for _, tt := range tests {
@@ -123,7 +133,7 @@ func TestLoadWithoutCA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load() error = %v", err)
 	}
-	want := Config{Projects: []string{"media"}, LogLevel: "info"}
+	want := Config{Projects: []string{"media"}, LogLevel: "info", LogFormat: "json"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("load() = %+v, want %+v", got, want)
 	}
