@@ -11,8 +11,9 @@ coverage.out
 # Local working notes
 /CLAUDE.md
 
-# Deployment secrets (CA root, provisioner password)
+# Deployment settings and secrets (CA root, provisioner password)
 /secrets/
+/.env
 
 # macOS
 .DS_Store

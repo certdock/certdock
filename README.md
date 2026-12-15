@@ -1,0 +1,356 @@
+# certdock
+
+[![CI](https://github.com/llewis1234/certdock/actions/workflows/ci.yml/badge.svg)](https://github.com/llewis1234/certdock/actions/workflows/ci.yml)
+
+certdock gives your Docker containers TLS certificates from your own
+[step-ca](https://github.com/smallstep/certificates). Add two labels and a
+volume to a service. certdock gets a certificate for it, renews it before it
+expires, and tells the container to reload.
+
+```yaml
+services:
+  app:
+    image: nginx:alpine
+    labels:
+      step.enable: "true"
+      step.name: app.lab.internal
+      step.reload: signal:SIGHUP   # optional; the default is a restart
+    volumes:
+      - /srv/certdock/certs/app.lab.internal:/var/run/autocert.step.sm:ro
+```
+
+It does for plain Docker what
+[autocert](https://github.com/smallstep/autocert) does for Kubernetes, and it
+uses the same file names and paths:
+
+- One daemon for the whole host. No sidecars and no changes to your images.
+- Short-lived certificates (5 minutes to 24 hours), renewed after about two
+  thirds of their lifetime.
+- No direct access to the Docker socket. A filtering proxy lets certdock list,
+  restart and signal containers, and nothing else.
+
+> [!NOTE]
+> certdock is new, and there is no published image yet. The quickstart builds
+> it from source. certdock is not affiliated with Smallstep.
+
+## Quickstart
+
+You need:
+
+- Docker with Compose on a Linux host.
+- A running step-ca that the host's containers can reach, for example
+  `https://ca.lab.internal:9443`. Do not put a proxy that ends TLS in front of
+  it: renewals use mutual TLS.
+- The [`step` CLI](https://smallstep.com/docs/step-cli/installation/), set up
+  for your CA with `step ca bootstrap`.
+
+The examples use the domain `lab.internal`. If your CA policy does not allow
+that domain, change `hello.lab.internal` in `examples/compose.yaml` and
+`client.lab.internal` below.
+
+**1. Get certdock and create its credentials.** certdock gets its own
+provisioner, so that you can limit or remove it later.
+
+```sh
+git clone https://github.com/llewis1234/certdock.git
+cd certdock
+
+install -d -m 700 secrets
+step ca root > secrets/root_ca.pem
+openssl rand -hex 32 > secrets/certdock_password
+chmod 600 secrets/*
+
+step ca provisioner add certdock --type JWK --create \
+  --x509-default-dur 24h --password-file secrets/certdock_password
+```
+
+If your CA does not use remote management, run the last command on the CA host
+and restart step-ca.
+
+**2. Start certdock.**
+
+```sh
+cat > .env <<END
+DOCKER_GID=$(getent group docker | cut -d: -f3)
+CERTDOCK_CA_URL=https://ca.lab.internal:9443
+END
+
+docker compose up -d --build
+docker compose logs certdock   # must show "certdock started"
+```
+
+**3. Start a service.** The example is nginx, which accepts only clients with
+a certificate from your CA.
+
+```sh
+docker compose -f examples/compose.yaml up -d
+```
+
+**4. Connect to it.** Get a certificate for the client, then use it:
+
+```sh
+docker compose run --rm certdock issue --name client.lab.internal --duration 1h
+
+certs=/srv/certdock/certs/client.lab.internal
+sudo curl --resolve hello.lab.internal:8443:127.0.0.1 \
+  --cacert $certs/root.crt --cert $certs/site.crt --key $certs/site.key \
+  https://hello.lab.internal:8443/
+```
+
+```
+Hello, client.lab.internal!
+```
+
+Before you use certdock for real services, [limit the names](#limit-the-names)
+it can get certificates for.
+
+## Use it with your services
+
+Every managed service needs the two required labels and the volume. Mount the
+folder with the name from `step.name`, read-only:
+
+```yaml
+volumes:
+  - /srv/certdock/certs/<step.name>:/var/run/autocert.step.sm:ro
+```
+
+The folder holds three files:
+
+| File | Content |
+|---|---|
+| `site.crt` | The certificate, followed by the intermediate certificate. |
+| `site.key` | The private key (ECDSA P-256). |
+| `root.crt` | The root certificate of your CA. |
+
+Mount the folder, not the single files. certdock replaces the files on each
+renewal, and a container that mounts a single file keeps the old one.
+
+### Labels
+
+| Label | Default | Meaning |
+|---|---|---|
+| `step.enable` | | `"true"` to manage the container. Required. |
+| `step.name` | | Common name of the certificate and name of its folder. A DNS name in lower case. Required. |
+| `step.sans` | the name | All names of the certificate, separated by commas: DNS names or IP addresses. Must include `step.name`. |
+| `step.duration` | set by the CA | Lifetime, from `5m` to `24h`. |
+| `step.owner` | `0:0` | Owner of the files as `uid:gid`. Numbers only. |
+| `step.mode` | `0644`, key `0600` | Mode of all three files, for example `0640`. |
+| `step.renew` | `"true"` | `"false"` to get a certificate once and not renew it. |
+| `step.reload` | `restart` | What to do after a renewal. See below. |
+| `step.reload.user` | user of the container | User that runs an `exec:` command. |
+
+If a label is not valid, certdock logs one error that lists every problem and
+skips the container. Docker cannot change the labels of an existing container:
+run `docker compose up -d` after you edit them.
+
+**Does the app run as a user other than root?** Then set `step.owner` to its
+numeric IDs. Otherwise it cannot read the files: the folder has mode `0700`
+and the key `0600`. To find the IDs, run
+`docker run --rm --entrypoint id <image>`.
+
+### Reload after a renewal
+
+| `step.reload` | Use it for |
+|---|---|
+| `restart` | Apps that read their certificate only when they start. |
+| `signal:SIGHUP` | Apps that reload on a signal, such as nginx and PostgreSQL. Also `SIGINT`, `SIGQUIT`, `SIGTERM`, `SIGUSR1`, `SIGUSR2` and `SIGWINCH`. |
+| `none` | Apps that notice new files themselves. |
+| `exec:COMMAND` | Apps that need a command. Off by default, see [Exec reloads](#exec-reloads). |
+
+A container that you stopped stays stopped. Its certificate is checked when
+you start it again.
+
+### The first start
+
+certdock gets the certificate when Docker creates the container. The container
+may start before the files exist, so certdock restarts it once after its first
+start. This happens only when there was no valid certificate yet.
+
+**Databases: get the certificate before the first start.** A restart while a
+database sets up its files can damage them. With a valid certificate in place,
+there is no restart. Use the same values as in the labels:
+
+```sh
+docker compose run --rm certdock issue --name db.lab.internal --owner 999:999
+```
+
+### Example: PostgreSQL
+
+Run the command above first.
+
+```yaml
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: change-me
+    command:
+      - -cssl=on
+      - -cssl_cert_file=/var/run/autocert.step.sm/site.crt
+      - -cssl_key_file=/var/run/autocert.step.sm/site.key
+    labels:
+      step.enable: "true"
+      step.name: db.lab.internal
+      step.owner: "999:999"          # the postgres user in this image
+      step.reload: signal:SIGHUP
+    volumes:
+      - data:/var/lib/postgresql
+      - /srv/certdock/certs/db.lab.internal:/var/run/autocert.step.sm:ro
+
+volumes:
+  data:
+```
+
+## Settings
+
+Set these in `.env`, next to `compose.yaml`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DOCKER_GID` | | Group ID of the Docker socket. Required. |
+| `CERTDOCK_CA_URL` | | URL of step-ca. Required. |
+| `CERTDOCK_PROVISIONER` | `certdock` | Name of the JWK provisioner. |
+| `CERTDOCK_PROJECTS` | all | Manage only these Compose projects, separated by commas. |
+| `CERT_DIR` | `/srv/certdock/certs` | Host folder for the certificates. |
+| `SECRETS_DIR` | `./secrets` | Host folder with `root_ca.pem` and `certdock_password`. |
+| `CERTDOCK_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `CERTDOCK_LOG_FORMAT` | `json` | `json` or `text`. |
+
+To run the binary without Compose, see `certdock help` for all its variables.
+
+## Monitoring
+
+certdock serves `/healthz` and `/metrics` on port 9310. The port is not
+published. To scrape it, attach Prometheus to the network `certdock_default`
+and use the target `certdock:9310`.
+
+| Metric | Meaning |
+|---|---|
+| `certdock_certificate_expiration_timestamp_seconds{name}` | When the certificate of a running container expires, as a Unix time. |
+| `certdock_failures_total{operation}` | Failed attempts to `issue`, `renew` or `reload`. |
+
+These alerts suit certificates with a lifetime of 24 hours, which are normally
+renewed about 8 hours before they expire:
+
+```yaml
+groups:
+  - name: certdock
+    rules:
+      - alert: CertificateNotRenewed
+        expr: certdock_certificate_expiration_timestamp_seconds - time() < 6 * 3600
+        annotations:
+          summary: "{{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+      - alert: CertdockFailures
+        expr: increase(certdock_failures_total[1h]) > 0
+        annotations:
+          summary: "certdock failed to {{ $labels.operation }}"
+```
+
+`/healthz` reports whether certdock is connected to Docker. It stays healthy
+when the CA is down; use the alerts for that.
+
+**When the CA is down,** certdock tries again after 30 seconds, then waits
+longer each time, up to 10 minutes. Running services keep their certificates
+until these expire.
+
+## Security
+
+- **Docker access.** certdock does not mount the Docker socket. The proxy
+  allows only ping, events, the container list, restart and kill.
+- **If certdock is compromised,** an attacker can restart or stop every
+  container on the host, and read container names, images and labels. They can
+  read and replace the certificates and keys in the certificate folder, and
+  get certificates for every name that your CA allows. They cannot create
+  containers, run commands in them, mount host folders through Docker, or read
+  environment variables.
+- **Keys are on the host disk.** certdock creates each key on the host, not in
+  the container. Keys never cross the network, but root on the host can read
+  them.
+- **Labels are trusted.** Anyone who can start containers on the host can
+  request certificates.
+- **Rootless Docker** is a stronger option: access to its socket gives only the
+  rights of one user. Mount `$XDG_RUNTIME_DIR/docker.sock` into the proxy
+  instead of `/var/run/docker.sock`.
+
+### Limit the names
+
+The provisioner password lets certdock get a certificate for any name that
+your CA allows. By default, step-ca allows all names. Limit them with a policy:
+
+```sh
+step ca policy authority x509 allow dns step
+step ca policy authority x509 allow dns "*.lab.internal"
+```
+
+The policy applies to **all** provisioners of the CA, not only to certdock, so
+include every name that you use. The first rule is for the default CA
+administrator, `step`; without it you could lock yourself out. IP addresses in
+`step.sans` need a rule too, for example `allow ip 192.168.1.10`. These
+commands need remote management. Without it, set the
+[policy](https://smallstep.com/docs/step-ca/policies/) in `ca.json`.
+
+### Exec reloads
+
+`step.reload: exec:nginx -s reload` runs a command in the container. The
+command is split on spaces and runs without a shell.
+
+This is off by default, because **it gives certdock root access to the host**:
+the proxy cannot see whether an exec request asks for extra privileges. Use it
+only if `signal:` and `restart` do not work for your app. To turn it on, create
+`compose.override.yaml` next to `compose.yaml`:
+
+```yaml
+services:
+  socket-proxy:
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=certdock
+      - -allowHEAD=/_ping
+      - -allowGET=/_ping
+      - -allowGET=/v1\.[0-9]+/(events|containers/json)
+      - -allowPOST=/v1\.[0-9]+/containers/[0-9a-f]{64}/(restart|kill)
+      - -allowPOST=/v1\.[0-9]+/containers/[0-9a-f]{64}/exec
+      - -allowPOST=/v1\.[0-9]+/exec/[0-9a-f]{64}/start
+      - -allowGET=/v1\.[0-9]+/exec/[0-9a-f]{64}/json
+  certdock:
+    environment:
+      CERTDOCK_ALLOW_EXEC: "true"
+```
+
+## Limitations
+
+- One Docker host and one step-ca. No Docker Swarm.
+- Only JWK provisioners. ACME is not supported yet.
+- `step.duration` cannot be longer than 24 hours, even if your CA allows it.
+- If you remove `step.duration`, the current certificate keeps its old
+  lifetime. To get a new one, delete the files in its folder, but not the
+  folder, and restart certdock.
+- certdock keeps the certificate files when you remove a container.
+
+## Troubleshooting
+
+`docker compose logs certdock` shows what certdock does for each container.
+
+| Problem | Cause |
+|---|---|
+| `dns name "…" not allowed` | The CA policy does not allow the name. See [Limit the names](#limit-the-names). |
+| `invalid labels, skipping container` | The error lists each problem. |
+| The log does not mention the container | `step.enable` is not `"true"`, or `CERTDOCK_PROJECTS` excludes its project. |
+| `cannot reach Docker` | Usually `DOCKER_GID` is wrong. Compare it with `stat -c %g /var/run/docker.sock`, and see `docker compose logs socket-proxy`. |
+| The app cannot read the key | It does not run as root. Set `step.owner`. |
+| `openssl s_client -cert site.crt` is rejected | It sends only the first certificate of the file. Add `-cert_chain site.crt`. |
+
+## Development
+
+You need Go and Docker. The Makefile installs the other tools into
+`bin/tools`.
+
+```sh
+make         # lint, test and build
+make help    # all targets
+```
+
+## License
+
+[Apache 2.0](LICENSE)
