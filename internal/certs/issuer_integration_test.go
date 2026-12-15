@@ -74,7 +74,7 @@ func TestIntegrationIssueRenew(t *testing.T) {
 	if err := store.Write(name, renewed, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Check(name, []string{name}, iss.Root(), time.Now())
+	st, err := store.Check(name, []string{name}, 5*time.Minute, iss.Root(), time.Now())
 	if err != nil || st.State != StateValid {
 		t.Errorf("Check = %v %q, %v; want valid", st.State, st.Reason, err)
 	}

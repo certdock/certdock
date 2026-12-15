@@ -76,7 +76,7 @@ func TestCheck(t *testing.T) {
 				tt.edit(s.Path(name))
 			}
 
-			got, err := s.Check(name, tt.sans, tt.root, now)
+			got, err := s.Check(name, tt.sans, 0, tt.root, now)
 			if err != nil {
 				t.Fatalf("Check() error = %v", err)
 			}
@@ -106,7 +106,7 @@ func TestCheckErrors(t *testing.T) {
 	b := p.bundle(t)
 
 	t.Run("bad name", func(t *testing.T) {
-		if _, err := (Store{Dir: t.TempDir()}).Check("../x", nil, p.rootPEM, time.Now()); err == nil {
+		if _, err := (Store{Dir: t.TempDir()}).Check("../x", nil, 0, p.rootPEM, time.Now()); err == nil {
 			t.Error("Check() error = nil, want a name error")
 		}
 	})
@@ -122,7 +122,7 @@ func TestCheckErrors(t *testing.T) {
 		if err := os.Chmod(filepath.Join(s.Path("app.lab.internal"), KeyFile), 0); err != nil {
 			t.Fatal(err)
 		}
-		_, err := s.Check("app.lab.internal", []string{"app.lab.internal"}, p.rootPEM, time.Now())
+		_, err := s.Check("app.lab.internal", []string{"app.lab.internal"}, 0, p.rootPEM, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "permission denied") {
 			t.Errorf("Check() error = %v, want permission denied", err)
 		}
@@ -134,7 +134,7 @@ func TestCheckErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(s.Path("app.lab.internal"), RootFile), []byte("x"))
-		_, err := s.Check("app.lab.internal", []string{"app.lab.internal"}, []byte("x"), time.Now())
+		_, err := s.Check("app.lab.internal", []string{"app.lab.internal"}, 0, []byte("x"), time.Now())
 		if err == nil {
 			t.Error("Check() error = nil, want an error")
 		}
@@ -153,5 +153,49 @@ func writeFile(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckDuration(t *testing.T) {
+	p := newTestPKI(t)
+	now := time.Now().Truncate(time.Second)
+	name := "app.lab.internal"
+	m := time.Minute
+
+	tests := []struct {
+		name     string
+		lifetime time.Duration // of the certificate on disk
+		duration time.Duration // step.duration; 0 = not set
+		want     State
+	}{
+		{"not set", 24 * time.Hour, 0, StateValid},
+		{"exact", 10 * m, 10 * m, StateValid},
+		{"with step-ca's 1-minute backdate", 11 * m, 10 * m, StateValid},
+		{"longest accepted", 12 * m, 10 * m, StateValid},
+		{"label shortened", 24*time.Hour + m, 10 * m, StateInvalid},
+		{"label lengthened", 11 * m, time.Hour, StateInvalid},
+		{"a little too long", 12*m + time.Second, 10 * m, StateInvalid},
+		{"a little too short", 10*m - time.Second, 10 * m, StateInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := Store{Dir: t.TempDir()}
+			notBefore := now.Add(-m)
+			b := p.bundleFor(t, []string{name}, nil, notBefore, notBefore.Add(tt.lifetime))
+			if err := s.Write(name, b, FileOptions{}); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := s.Check(name, []string{name}, tt.duration, p.rootPEM, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != tt.want {
+				t.Errorf("State = %v (%s), want %v", got.State, got.Reason, tt.want)
+			}
+			if tt.want == StateInvalid && !strings.Contains(got.Reason, "certificate lifetime is "+tt.lifetime.String()+", labels want "+tt.duration.String()) {
+				t.Errorf("Reason = %q", got.Reason)
+			}
+		})
 	}
 }

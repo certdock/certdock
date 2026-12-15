@@ -51,14 +51,20 @@ type Status struct {
 	Modified  time.Time // when site.crt was last written
 }
 
+// maxBackdate is how much longer than the requested duration a
+// certificate may be. step-ca starts certificates one minute in the past by
+// default, so a certificate for 10m is valid for 11m.
+const maxBackdate = 2 * time.Minute
+
 // Check reports whether the files in <Dir>/<name>/ can be used as they are:
 // all three files exist, the key matches the certificate, the certificate
-// chains to root and is valid at now, the SANs are exactly sans, and
-// root.crt is root.
+// chains to root and is valid at now, the SANs are exactly sans, root.crt
+// is root, and, if duration is not 0, the certificate lifetime is duration
+// (plus at most maxBackdate).
 //
 // Check returns an error only when the files cannot be read for another
 // reason than not existing, for example a permission error.
-func (s Store) Check(name string, sans []string, root []byte, now time.Time) (Status, error) {
+func (s Store) Check(name string, sans []string, duration time.Duration, root []byte, now time.Time) (Status, error) {
 	if err := checkFolderName(name); err != nil {
 		return Status{}, err
 	}
@@ -130,6 +136,10 @@ func (s Store) Check(name string, sans []string, root []byte, now time.Time) (St
 
 	if got, want := certSANs(leaf), normalizeSANs(sans); !slices.Equal(got, want) {
 		return withReason("SANs are %s, labels want %s", strings.Join(got, ","), strings.Join(want, ","))
+	}
+
+	if lifetime := leaf.NotAfter.Sub(leaf.NotBefore); duration > 0 && (lifetime < duration || lifetime > duration+maxBackdate) {
+		return withReason("certificate lifetime is %v, labels want %v", lifetime, duration)
 	}
 
 	st.State, st.Reason = StateValid, ""
