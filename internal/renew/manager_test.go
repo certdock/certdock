@@ -95,12 +95,20 @@ func (f *fakeStore) Write(name string, b *certs.Bundle, opts certs.FileOptions) 
 }
 
 type fakeReloader struct {
-	mu    sync.Mutex
-	err   error
-	calls []string
+	mu       sync.Mutex
+	err      error
+	calls    []string
+	onReload func() // called during each reload, without the lock
 }
 
 func (f *fakeReloader) Reload(ctx context.Context, id string, r labels.Reload) error {
+	if f.onReload != nil {
+		f.onReload()
+		synctest.Wait()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, id+" "+r.String())
@@ -156,6 +164,7 @@ type testEnv struct {
 	issuer   *fakeIssuer
 	store    *fakeStore
 	reloader *fakeReloader
+	locks    *certs.Locks
 	logs     *syncBuffer
 	start    time.Time
 }
@@ -167,11 +176,12 @@ func newTestEnv() *testEnv {
 		issuer:   &fakeIssuer{},
 		store:    &fakeStore{},
 		reloader: &fakeReloader{},
+		locks:    &certs.Locks{},
 		logs:     &syncBuffer{},
 		start:    time.Now(),
 	}
 	log := slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	e.m = NewManager(e.issuer, e.store, e.reloader, log)
+	e.m = NewManager(e.issuer, e.store, e.reloader, e.locks, log)
 	e.m.schedule = func(notBefore, notAfter, now time.Time) time.Duration {
 		return nextRenewal(notBefore, notAfter, now, func(int64) int64 { return 0 })
 	}
@@ -529,6 +539,83 @@ func TestManagerCancel(t *testing.T) {
 
 		if n := len(e.issuer.Renews()); n != 0 {
 			t.Errorf("%d renewals after cancel, want 0", n)
+		}
+	})
+}
+
+func TestManagerStartSameCertificateKeepsRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); e.m.Wait() }()
+
+		notBefore, notAfter := e.start, e.start.Add(lifetime)
+		e.m.Start(ctx, testTarget(), notBefore, notAfter)
+		advance(5 * time.Minute)
+		// For example a sync after Docker reconnected: same certificate.
+		e.m.Start(ctx, testTarget(), notBefore, notAfter)
+		advance(16 * time.Minute)
+
+		if got := offsets(e.start, e.issuer.Renews()); !slices.Equal(got, []time.Duration{20 * time.Minute}) {
+			t.Errorf("renewals at %v, want only 20m", got)
+		}
+		if n := strings.Count(e.logs.String(), "next renewal scheduled"); n != 2 {
+			t.Errorf("%d schedules logged, want 2 (start and after the renewal)", n)
+		}
+	})
+}
+
+func TestManagerRestartReloadKeepsRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); e.m.Wait() }()
+
+		target := testTarget()
+		target.Config.Reload = labels.Reload{Kind: labels.ReloadRestart}
+
+		// The restart causes a start event. The daemon then finds the new
+		// certificate and calls Start with its expiry, while the reload is
+		// still running.
+		e.reloader.onReload = func() {
+			now := time.Now()
+			go e.m.Start(ctx, target, now, now.Add(lifetime))
+		}
+		e.startTarget(ctx, target)
+		advance(41 * time.Minute)
+
+		want := []time.Duration{20 * time.Minute, 40 * time.Minute}
+		if got := offsets(e.start, e.issuer.Renews()); !slices.Equal(got, want) {
+			t.Errorf("renewals at %v, want %v", got, want)
+		}
+		if strings.Contains(e.logs.String(), "reload failed") {
+			t.Errorf("the reload was canceled:\n%s", e.logs.String())
+		}
+	})
+}
+
+func TestManagerWaitsForLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); e.m.Wait() }()
+
+		e.startTarget(ctx, testTarget())
+		advance(19 * time.Minute)
+		// Another task (the daemon) works on the same files.
+		unlock, err := e.locks.Lock(ctx, "app.lab.internal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		advance(5 * time.Minute)
+		if n := len(e.issuer.Renews()); n != 0 {
+			t.Fatalf("%d renewals while the files were locked, want 0", n)
+		}
+		unlock()
+		synctest.Wait()
+
+		if got := offsets(e.start, e.issuer.Renews()); !slices.Equal(got, []time.Duration{24 * time.Minute}) {
+			t.Errorf("renewals at %v, want 24m (when the lock was freed)", got)
 		}
 	})
 }

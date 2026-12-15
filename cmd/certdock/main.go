@@ -22,6 +22,7 @@ import (
 	"github.com/llewis1234/certdock/internal/daemon"
 	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/llewis1234/certdock/internal/renew"
 )
 
 // issueTimeout limits one issue command, from connecting to the CA to
@@ -122,10 +123,20 @@ func runDaemon(args []string) error {
 		"ca", cfg.CAURL, "provisioner", cfg.Provisioner, "cert_dir", cfg.CertDir,
 		"docker", cli.DaemonHost(), "projects", cfg.Projects)
 
-	d := daemon.New(issuer, certs.Store{Dir: cfg.CertDir}, docker.NewReloader(cli), log)
+	store := certs.Store{Dir: cfg.CertDir}
+	reloader := docker.NewReloader(cli)
+	locks := &certs.Locks{}
+	renewals := renew.NewManager(issuer, store, reloader, locks, log)
+	d := daemon.New(issuer, store, reloader, renewals, locks, log)
+
 	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {
-		d.Handle(ctx, ev)
+		d.Dispatch(ctx, ev)
 	})
+
+	// The watcher returns when ctx is canceled. Wait for the work in
+	// progress to stop before exiting.
+	d.Wait()
+	renewals.Wait()
 	log.Info("certdock stopped")
 	return nil
 }

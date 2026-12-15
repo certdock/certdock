@@ -51,6 +51,7 @@ type Manager struct {
 	issuer   Issuer
 	store    Store
 	reloader Reloader
+	locks    *certs.Locks
 	log      *slog.Logger
 	schedule func(notBefore, notAfter, now time.Time) time.Duration
 
@@ -61,37 +62,50 @@ type Manager struct {
 
 // job is one running renewal goroutine.
 type job struct {
-	cancel context.CancelFunc
-	done   chan struct{} // closed when the goroutine has returned
+	cancel   context.CancelFunc
+	done     chan struct{} // closed when the goroutine has returned
+	notAfter time.Time     // expiry of the certificate it renews; guarded by Manager.mu
 }
 
-// NewManager returns a manager with no running renewals.
-func NewManager(issuer Issuer, store Store, reloader Reloader, log *slog.Logger) *Manager {
+// NewManager returns a manager with no running renewals. locks must be the
+// same Locks that every other writer of the certificate files uses.
+func NewManager(issuer Issuer, store Store, reloader Reloader, locks *certs.Locks, log *slog.Logger) *Manager {
 	return &Manager{
-		issuer: issuer, store: store, reloader: reloader, log: log,
+		issuer: issuer, store: store, reloader: reloader, locks: locks, log: log,
 		schedule: NextRenewal,
 		jobs:     map[string]*job{},
 	}
 }
 
 // Start keeps the certificate of t renewed. The current certificate is
-// valid from notBefore to notAfter. A renewal that is already running for
-// the same container is stopped first. If step.renew is false, Start only
-// stops the old renewal.
+// valid from notBefore to notAfter.
+//
+// If a renewal is already running for the container and renews a
+// certificate with the same expiry, Start does nothing. This is the case
+// when a reload restarts the container and its start event arrives. A
+// renewal for another certificate is stopped and replaced. If step.renew is
+// false, Start only stops the old renewal.
 //
 // The renewal stops when ctx is canceled or Stop is called.
 func (m *Manager) Start(ctx context.Context, t Target, notBefore, notAfter time.Time) {
+	log := m.logFor(t)
 	if !t.Config.Renew {
 		m.Stop(t.ID)
-		m.logFor(t).Info("renewal is off (step.renew=false)")
+		log.Info("renewal is off (step.renew=false)")
 		return
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	j := &job{cancel: cancel, done: make(chan struct{})}
+	j := &job{cancel: cancel, done: make(chan struct{}), notAfter: notAfter}
 
 	m.mu.Lock()
 	old := m.jobs[t.ID]
+	if old != nil && old.notAfter.Equal(notAfter) {
+		m.mu.Unlock()
+		cancel()
+		log.Debug("renewal already scheduled")
+		return
+	}
 	m.jobs[t.ID] = j
 	m.mu.Unlock()
 
@@ -102,7 +116,7 @@ func (m *Manager) Start(ctx context.Context, t Target, notBefore, notAfter time.
 
 	m.wg.Go(func() {
 		defer close(j.done)
-		m.run(ctx, t, notBefore, notAfter)
+		m.run(ctx, log, t, j, notBefore, notAfter)
 	})
 }
 
@@ -127,8 +141,7 @@ func (m *Manager) Wait() {
 }
 
 // run renews the certificate of t until ctx is canceled.
-func (m *Manager) run(ctx context.Context, t Target, notBefore, notAfter time.Time) {
-	log := m.logFor(t)
+func (m *Manager) run(ctx context.Context, log *slog.Logger, t Target, j *job, notBefore, notAfter time.Time) {
 	wait := m.schedule(notBefore, notAfter, time.Now())
 	failures := 0
 
@@ -142,7 +155,7 @@ func (m *Manager) run(ctx context.Context, t Target, notBefore, notAfter time.Ti
 		case <-timer.C:
 		}
 
-		b, err := m.renew(ctx, log, t)
+		b, err := m.renew(ctx, log, t.Config)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -152,6 +165,14 @@ func (m *Manager) run(ctx context.Context, t Target, notBefore, notAfter time.Ti
 			log.Error("renewal failed", "error", err, "attempt", failures, "retry_in", wait)
 			continue
 		}
+		log.Info("certificate renewed", "expires", b.NotAfter)
+
+		// Record the new expiry before the reload, so that the start event
+		// of a restart does not replace this renewal.
+		m.mu.Lock()
+		j.notAfter = b.NotAfter
+		m.mu.Unlock()
+		m.reload(ctx, log, t)
 
 		failures = 0
 		notBefore, notAfter = b.NotBefore, b.NotAfter
@@ -159,26 +180,30 @@ func (m *Manager) run(ctx context.Context, t Target, notBefore, notAfter time.Ti
 	}
 }
 
-// renew gets a new certificate for t, writes it and reloads the container.
-// It renews over mutual TLS when the current files can be used, and gets a
-// new certificate otherwise. A failed reload is logged but is not an error:
-// the new files are written, so renewing again would not help.
-func (m *Manager) renew(ctx context.Context, log *slog.Logger, t Target) (*certs.Bundle, error) {
-	rctx, cancel := context.WithTimeout(ctx, RenewTimeout)
+// renew gets a new certificate and writes it, while it holds the lock of
+// the certificate name. It renews over mutual TLS when the current files
+// can be used, and gets a new certificate otherwise.
+func (m *Manager) renew(ctx context.Context, log *slog.Logger, cfg labels.Config) (*certs.Bundle, error) {
+	ctx, cancel := context.WithTimeout(ctx, RenewTimeout)
 	defer cancel()
-	cfg := t.Config
+
+	unlock, err := m.locks.Lock(ctx, cfg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	var b *certs.Bundle
 	current, err := m.store.Load(cfg.Name)
 	if err == nil {
-		b, err = m.issuer.Renew(rctx, current)
+		b, err = m.issuer.Renew(ctx, current)
 		if errors.Is(err, certs.ErrExpired) {
 			log.Warn("certificate has expired, getting a new one")
-			b, err = m.issuer.Issue(rctx, cfg.Name, cfg.SANs, cfg.Duration)
+			b, err = m.issuer.Issue(ctx, cfg.Name, cfg.SANs, cfg.Duration)
 		}
 	} else {
 		log.Warn("cannot read current certificate, getting a new one", "error", err)
-		b, err = m.issuer.Issue(rctx, cfg.Name, cfg.SANs, cfg.Duration)
+		b, err = m.issuer.Issue(ctx, cfg.Name, cfg.SANs, cfg.Duration)
 	}
 	if err != nil {
 		return nil, err
@@ -187,15 +212,20 @@ func (m *Manager) renew(ctx context.Context, log *slog.Logger, t Target) (*certs
 	if err := m.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner}); err != nil {
 		return nil, err
 	}
-	log.Info("certificate renewed", "expires", b.NotAfter)
-
-	if cfg.Reload.Kind != labels.ReloadNone {
-		log.Info("reloading container", "reload", cfg.Reload.String())
-		if err := m.reloader.Reload(ctx, t.ID, cfg.Reload); err != nil {
-			log.Error("reload failed", "reload", cfg.Reload.String(), "error", err)
-		}
-	}
 	return b, nil
+}
+
+// reload applies step.reload. A failure is logged but not retried: the new
+// files are written, so renewing again would not help.
+func (m *Manager) reload(ctx context.Context, log *slog.Logger, t Target) {
+	r := t.Config.Reload
+	if r.Kind == labels.ReloadNone {
+		return
+	}
+	log.Info("reloading container", "reload", r.String())
+	if err := m.reloader.Reload(ctx, t.ID, r); err != nil {
+		log.Error("reload failed", "reload", r.String(), "error", err)
+	}
 }
 
 func (m *Manager) logFor(t Target) *slog.Logger {

@@ -6,13 +6,17 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/llewis1234/certdock/internal/renew"
 )
 
 var (
@@ -43,8 +47,8 @@ type fakeStore struct {
 	checked  []string
 }
 
-func (f *fakeStore) Check(name string, sans []string, root []byte, now time.Time) (certs.Status, error) {
-	f.checked = append(f.checked, name+" "+strings.Join(sans, ",")+" "+string(root))
+func (f *fakeStore) Check(name string, sans []string, duration time.Duration, root []byte, now time.Time) (certs.Status, error) {
+	f.checked = append(f.checked, name+" "+strings.Join(sans, ",")+" "+duration.String()+" "+string(root))
 	return f.status, f.checkErr
 }
 
@@ -68,6 +72,21 @@ func (f *fakeReloader) Restart(_ context.Context, id string) error {
 	return f.err
 }
 
+type fakeRenewer struct {
+	starts []string
+	stops  []string
+}
+
+func (f *fakeRenewer) Start(_ context.Context, t renew.Target, notBefore, notAfter time.Time) {
+	f.starts = append(f.starts, t.ID+" "+t.Container+" "+t.Config.Name+" until "+notAfter.Format(time.TimeOnly))
+}
+
+func (f *fakeRenewer) Stop(id string) {
+	f.stops = append(f.stops, id)
+}
+
+func renewerOf(d *Daemon) *fakeRenewer { return d.renewer.(*fakeRenewer) }
+
 func testLabels(extra map[string]string) map[string]string {
 	l := map[string]string{"step.enable": "true", "step.name": "app.lab.internal", "name": "app-1", "image": "x"}
 	for k, v := range extra {
@@ -78,7 +97,7 @@ func testLabels(extra map[string]string) map[string]string {
 
 func newTest(store *fakeStore, issuer *fakeIssuer, reloader *fakeReloader) (*Daemon, *bytes.Buffer) {
 	var logs bytes.Buffer
-	d := New(issuer, store, reloader, slog.New(slog.NewTextHandler(&logs, nil)))
+	d := New(issuer, store, reloader, &fakeRenewer{}, &certs.Locks{}, slog.New(slog.NewTextHandler(&logs, nil)))
 	d.now = func() time.Time { return t0 }
 	return d, &logs
 }
@@ -180,6 +199,20 @@ func TestHandle(t *testing.T) {
 			if strings.Contains(logs.String(), "secret") {
 				t.Errorf("logs contain the private key:\n%s", logs)
 			}
+
+			r := renewerOf(d)
+			var wantStarts, wantStops []string
+			switch {
+			case tt.action == docker.ActionDestroy:
+				wantStops = []string{"c1"}
+			case tt.wantIssue:
+				wantStarts = []string{"c1 app-1 app.lab.internal until 12:00:00"} // new certificate, t0 + 24h
+			case !tt.wantNoCheck:
+				wantStarts = []string{"c1 app-1 app.lab.internal until 13:00:00"} // valid certificate, t0 + 1h
+			}
+			if !slices.Equal(r.starts, wantStarts) || !slices.Equal(r.stops, wantStops) {
+				t.Errorf("renewal starts %q, stops %q; want %q, %q", r.starts, r.stops, wantStarts, wantStops)
+			}
 		})
 	}
 }
@@ -196,7 +229,7 @@ func TestHandlePassesSettings(t *testing.T) {
 		"step.mode":     "0640",
 	})})
 
-	if want := []string{"app.lab.internal app.lab.internal,192.168.0.110 root"}; !reflect.DeepEqual(store.checked, want) {
+	if want := []string{"app.lab.internal app.lab.internal,192.168.0.110 1h0m0s root"}; !reflect.DeepEqual(store.checked, want) {
 		t.Errorf("Check() called with %v, want %v", store.checked, want)
 	}
 	if want := []string{"issue app.lab.internal app.lab.internal,192.168.0.110 1h0m0s"}; !reflect.DeepEqual(issuer.calls, want) {
@@ -218,6 +251,7 @@ func TestHandleErrors(t *testing.T) {
 		wantLog    string
 		wantWrites int
 		wantReload int
+		wantStart  bool
 	}{
 		{
 			name:  "check fails",
@@ -237,12 +271,12 @@ func TestHandleErrors(t *testing.T) {
 		{
 			name:  "restart fails",
 			store: &fakeStore{status: missing}, issuer: &fakeIssuer{}, reloader: &fakeReloader{err: errors.New("no such container")},
-			action: docker.ActionStart, wantLog: "restart failed", wantWrites: 1, wantReload: 1,
+			action: docker.ActionStart, wantLog: "restart failed", wantWrites: 1, wantReload: 1, wantStart: true,
 		},
 		{
 			name:  "reload fails",
 			store: &fakeStore{status: invalid}, issuer: &fakeIssuer{}, reloader: &fakeReloader{err: errors.New("exit code 1")},
-			action: docker.ActionSync, wantLog: "reload failed", wantWrites: 1, wantReload: 1,
+			action: docker.ActionSync, wantLog: "reload failed", wantWrites: 1, wantReload: 1, wantStart: true,
 		},
 	}
 	for _, tt := range tests {
@@ -257,6 +291,9 @@ func TestHandleErrors(t *testing.T) {
 			}
 			if len(tt.reloader.calls) != tt.wantReload {
 				t.Errorf("reloader calls = %v, want %d", tt.reloader.calls, tt.wantReload)
+			}
+			if started := len(renewerOf(d).starts) == 1; started != tt.wantStart {
+				t.Errorf("renewal starts = %q, want start: %v", renewerOf(d).starts, tt.wantStart)
 			}
 		})
 	}
@@ -333,4 +370,137 @@ func TestShortID(t *testing.T) {
 	if got := shortID("abc"); got != "abc" {
 		t.Errorf("shortID() = %q", got)
 	}
+}
+
+func TestHandleWaitsForLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{status: valid}
+		d, _ := newTest(store, &fakeIssuer{}, &fakeReloader{})
+		unlock, err := d.locks.Lock(context.Background(), "app.lab.internal")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.Handle(context.Background(), docker.Event{Action: docker.ActionSync, ID: "c1", Labels: testLabels(nil)})
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("Handle did not wait for the lock")
+		default:
+		}
+
+		unlock()
+		<-done
+		if len(store.checked) != 1 {
+			t.Errorf("checked %d times, want 1", len(store.checked))
+		}
+	})
+}
+
+func TestHandleCanceledWhileWaitingForLock(t *testing.T) {
+	store := &fakeStore{status: missing}
+	d, logs := newTest(store, &fakeIssuer{}, &fakeReloader{})
+	unlock, err := d.locks.Lock(context.Background(), "app.lab.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d.Handle(ctx, docker.Event{Action: docker.ActionSync, ID: "c1", Labels: testLabels(nil)})
+
+	if len(store.checked) != 0 || len(renewerOf(d).starts) != 0 {
+		t.Errorf("checked %v, renewal starts %v; want none", store.checked, renewerOf(d).starts)
+	}
+	if !strings.Contains(logs.String(), "stopped while waiting") {
+		t.Errorf("logs:\n%s", logs)
+	}
+}
+
+// recordingHandler replaces Handle in Dispatch tests. Events of container
+// "slow" wait until release is closed.
+type recordingHandler struct {
+	mu      sync.Mutex
+	handled []string
+	release chan struct{}
+}
+
+func (h *recordingHandler) handle(ctx context.Context, ev docker.Event) {
+	if ev.ID == "slow" {
+		<-h.release
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.handled = append(h.handled, ev.ID+" "+string(ev.Action))
+}
+
+func (h *recordingHandler) list() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.handled)
+}
+
+func TestDispatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newTest(&fakeStore{}, &fakeIssuer{}, &fakeReloader{})
+		h := &recordingHandler{release: make(chan struct{})}
+		d.handle = h.handle
+		ctx := context.Background()
+		ev := func(id string, a docker.Action) docker.Event { return docker.Event{ID: id, Action: a} }
+
+		d.Dispatch(ctx, ev("slow", docker.ActionCreate))
+		d.Dispatch(ctx, ev("slow", docker.ActionStart))
+		d.Dispatch(ctx, ev("fast", docker.ActionCreate))
+		d.Dispatch(ctx, ev("fast", docker.ActionStart))
+		synctest.Wait()
+
+		// The slow container does not delay the other one.
+		if got, want := h.list(), []string{"fast create", "fast start"}; !slices.Equal(got, want) {
+			t.Errorf("handled %q while slow was blocked, want %q", got, want)
+		}
+
+		close(h.release)
+		d.Wait()
+
+		// The events of each container are handled in order.
+		want := []string{"fast create", "fast start", "slow create", "slow start"}
+		if got := h.list(); !slices.Equal(got, want) {
+			t.Errorf("handled %q, want %q", got, want)
+		}
+		if len(d.queues) != 0 {
+			t.Errorf("queues = %v, want none left", d.queues)
+		}
+
+		// A container gets a new worker after its queue was emptied.
+		d.Dispatch(ctx, ev("fast", docker.ActionDestroy))
+		d.Wait()
+		if got := h.list(); got[len(got)-1] != "fast destroy" {
+			t.Errorf("last handled %q, want fast destroy", got[len(got)-1])
+		}
+	})
+}
+
+func TestDispatchDropsQueuedEventsOnCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newTest(&fakeStore{}, &fakeIssuer{}, &fakeReloader{})
+		h := &recordingHandler{release: make(chan struct{})}
+		d.handle = h.handle
+		ctx, cancel := context.WithCancel(context.Background())
+
+		d.Dispatch(ctx, docker.Event{ID: "slow", Action: docker.ActionCreate})
+		d.Dispatch(ctx, docker.Event{ID: "slow", Action: docker.ActionStart})
+		synctest.Wait()
+		cancel()
+		close(h.release)
+		d.Wait()
+
+		if got, want := h.list(), []string{"slow create"}; !slices.Equal(got, want) {
+			t.Errorf("handled %q, want %q (start dropped)", got, want)
+		}
+	})
 }
