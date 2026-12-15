@@ -71,6 +71,7 @@ func newFakeBundle(key []byte) *certs.Bundle {
 }
 
 type fakeStore struct {
+	onWrite   func() // called during each write, without the lock
 	mu        sync.Mutex
 	loadErr   error
 	writeErrs []error
@@ -87,6 +88,9 @@ func (f *fakeStore) Load(name string) (*certs.Bundle, error) {
 }
 
 func (f *fakeStore) Write(name string, b *certs.Bundle, opts certs.FileOptions) error {
+	if f.onWrite != nil {
+		f.onWrite()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := pop(&f.writeErrs); err != nil {
@@ -592,6 +596,55 @@ func TestManagerRestartReloadKeepsRenewal(t *testing.T) {
 		}
 		if strings.Contains(e.logs.String(), "reload failed") {
 			t.Errorf("the reload was canceled:\n%s", e.logs.String())
+		}
+	})
+}
+
+// A restart makes Docker send die and start events while the reload is
+// still running. The restart must finish, and renewal must continue.
+func TestManagerStopDuringReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); e.m.Wait() }()
+
+		e.reloader.onReload = func() {
+			notBefore := time.Now()
+			go func() {
+				e.m.Stop(testID)
+				e.m.Start(ctx, testTarget(), notBefore, notBefore.Add(lifetime))
+			}()
+		}
+		e.startTarget(ctx, testTarget())
+		advance(41 * time.Minute)
+
+		want := []time.Duration{20 * time.Minute, 40 * time.Minute}
+		if got := offsets(e.start, e.issuer.Renews()); !slices.Equal(got, want) {
+			t.Errorf("renewals at %v, want %v", got, want)
+		}
+		if n := len(e.reloader.Calls()); n != 2 || strings.Contains(e.logs.String(), "reload failed") {
+			t.Errorf("%d reloads finished, want 2:\n%s", n, e.logs.String())
+		}
+	})
+}
+
+// A container that stops during its renewal must not be reloaded: a restart
+// would start it again.
+func TestManagerStopDuringRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); e.m.Wait() }()
+
+		e.store.onWrite = func() {
+			go e.m.Stop(testID)
+			synctest.Wait()
+		}
+		e.startTarget(ctx, testTarget())
+		advance(time.Hour)
+
+		if w, r := len(e.store.Writes()), len(e.reloader.Calls()); w != 1 || r != 0 {
+			t.Errorf("%d writes and %d reloads, want 1 and 0", w, r)
 		}
 	})
 }

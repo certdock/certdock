@@ -72,12 +72,12 @@ type Daemon struct {
 	locks    *certs.Locks
 	log      *slog.Logger
 	now      func() time.Time
-	handle   func(ctx context.Context, ev docker.Event) // Handle; replaced in tests
+	handle   func(ctx context.Context, ev docker.Event) (retry bool) // Handle; replaced in tests
 
-	// queues holds the events of each container that is being handled, by
+	// queues holds the queue of each container that is being handled, by
 	// container ID. One goroutine per container works through its queue.
 	qmu    sync.Mutex
-	queues map[string][]docker.Event
+	queues map[string]*queue
 	wg     sync.WaitGroup
 
 	// issuedOnCreate holds the IDs of containers whose certificate was
@@ -88,12 +88,19 @@ type Daemon struct {
 	issuedOnCreate map[string]bool
 }
 
+// queue holds the events of one container that wait to be handled. It is
+// guarded by Daemon.qmu.
+type queue struct {
+	events []docker.Event
+	wake   chan struct{} // capacity 1; gets a value when an event is added
+}
+
 // New returns a daemon. locks must be the same Locks that the renewer uses.
 func New(issuer Issuer, store Store, reloader Reloader, renewer Renewer, locks *certs.Locks, log *slog.Logger) *Daemon {
 	d := &Daemon{
 		issuer: issuer, store: store, reloader: reloader, renewer: renewer, locks: locks, log: log,
 		now:            time.Now,
-		queues:         map[string][]docker.Event{},
+		queues:         map[string]*queue{},
 		issuedOnCreate: map[string]bool{},
 	}
 	d.handle = d.Handle
@@ -105,32 +112,74 @@ func New(issuer Issuer, store Store, reloader Reloader, renewer Renewer, locks *
 // events of different containers are handled at the same time, so a slow
 // restart of one container does not delay the others. Events that are
 // still queued when ctx is canceled are dropped.
+//
+// If a certificate cannot be issued, the event is handled again after a
+// delay that grows with each failure, until it succeeds or a newer event of
+// the container takes its place.
 func (d *Daemon) Dispatch(ctx context.Context, ev docker.Event) {
 	d.qmu.Lock()
 	defer d.qmu.Unlock()
 	if q, busy := d.queues[ev.ID]; busy {
-		d.queues[ev.ID] = append(q, ev)
+		q.events = append(q.events, ev)
+		select {
+		case q.wake <- struct{}{}:
+		default:
+		}
 		return
 	}
-	d.queues[ev.ID] = nil
-	d.wg.Go(func() { d.work(ctx, ev) })
+	q := &queue{wake: make(chan struct{}, 1)}
+	d.queues[ev.ID] = q
+	d.wg.Go(func() { d.work(ctx, q, ev) })
 }
 
 // work handles ev, then the events queued for the same container after it.
-func (d *Daemon) work(ctx context.Context, ev docker.Event) {
-	for {
-		d.handle(ctx, ev)
-
-		d.qmu.Lock()
-		q := d.queues[ev.ID]
-		if len(q) == 0 || ctx.Err() != nil {
-			delete(d.queues, ev.ID)
-			d.qmu.Unlock()
-			return
+func (d *Daemon) work(ctx context.Context, q *queue, ev docker.Event) {
+	failures := 0
+	for more := true; more; {
+		var delay time.Duration // before handling ev again; 0 = do not
+		if d.handle(ctx, ev) {
+			failures++
+			delay = renew.Backoff(failures)
+		} else {
+			failures = 0
 		}
-		d.queues[ev.ID] = q[1:]
-		ev = q[0]
+		ev, more = d.next(ctx, q, ev, delay)
+	}
+}
+
+// next returns the next queued event. If none is queued and delay is not 0,
+// it waits for one, and returns last again after delay. It returns false
+// and removes the queue if there is nothing more to do.
+func (d *Daemon) next(ctx context.Context, q *queue, last docker.Event, delay time.Duration) (docker.Event, bool) {
+	for {
+		d.qmu.Lock()
+		if ctx.Err() != nil || (len(q.events) == 0 && delay == 0) {
+			delete(d.queues, last.ID)
+			d.qmu.Unlock()
+			return docker.Event{}, false
+		}
+		if len(q.events) > 0 {
+			ev := q.events[0]
+			q.events = q.events[1:]
+			select {
+			case <-q.wake:
+			default:
+			}
+			d.qmu.Unlock()
+			return ev, true
+		}
 		d.qmu.Unlock()
+
+		d.log.Info("no certificate yet, trying again later",
+			"container", last.Name, "id", shortID(last.ID), "retry_in", delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+		case <-q.wake:
+		case <-timer.C:
+			return last, true
+		}
+		timer.Stop()
 	}
 }
 
@@ -141,69 +190,84 @@ func (d *Daemon) Wait() {
 }
 
 // Handle processes one container event. Errors are logged, not returned:
-// a problem with one container must not stop the others.
+// a problem with one container must not stop the others. It returns true if
+// the certificate could not be checked, issued or written, and the event
+// should be handled again later.
 //
-//   - destroy: stop the renewal; the files are kept.
+//   - die, destroy: stop the renewal, because a reload could start the
+//     container again; the files are kept. A later start event checks them
+//     and starts the renewal again.
 //   - Labels not valid: log one error and skip the container.
-//   - Files valid: keep them and start the renewal. On a start event, if
-//     the certificate was issued during the container's create event,
-//     restart the container once: it may have started before the files
-//     were written.
+//   - Files valid: keep them and start the renewal. If the container runs and
+//     its certificate was issued during its create event, restart it once:
+//     it may have started before the files were written.
 //   - Files missing or not valid: issue a new certificate, write it and
 //     start the renewal. Then, for a running container, restart it if it
 //     started without usable files (start event, or missing files), or else
-//     apply step.reload. A created container is not running yet, so it
-//     needs nothing more.
-func (d *Daemon) Handle(ctx context.Context, ev docker.Event) {
+//     apply step.reload.
+//   - A created container is not running yet. Its renewal starts with its
+//     start event.
+func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
 	log := d.log.With("container", ev.Name, "id", shortID(ev.ID), "event", string(ev.Action))
 
-	if ev.Action == docker.ActionDestroy {
+	switch ev.Action {
+	case docker.ActionDie:
+		d.renewer.Stop(ev.ID)
+		d.Metrics.Remove(ev.ID)
+		log.Info("container stopped, no renewal until it starts")
+		return false
+	case docker.ActionDestroy:
 		d.takeIssuedOnCreate(ev.ID)
 		d.renewer.Stop(ev.ID)
 		d.Metrics.Remove(ev.ID)
 		log.Info("container removed, keeping certificate files")
-		return
+		return false
 	}
 
 	cfg, err := labels.Parse(ev.Labels)
 	if err != nil {
 		log.Error("invalid labels, skipping container", "error", err)
-		return
+		return false
 	}
 	if cfg.Reload.Kind == labels.ReloadExec && !d.AllowExec {
 		log.Error("invalid labels, skipping container", "error", errExecOff)
-		return
+		return false
 	}
 	log = log.With("name", cfg.Name)
 	target := renew.Target{ID: ev.ID, Container: ev.Name, Config: cfg}
 
-	status, b, ok := d.ensure(ctx, log, ev.ID, cfg)
+	status, b, ok := d.ensure(ctx, log, ev, cfg)
 	if !ok {
-		return
+		return true
+	}
+
+	if ev.Action == docker.ActionCreate {
+		if b != nil {
+			// Not running yet, but it may start before this handler returns.
+			d.mu.Lock()
+			d.issuedOnCreate[ev.ID] = true
+			d.mu.Unlock()
+		}
+		return false
 	}
 
 	if b == nil {
 		d.renewer.Start(ctx, target, status.NotBefore, status.NotAfter)
-		if ev.Action == docker.ActionStart && d.takeIssuedOnCreate(ev.ID) {
+		if d.takeIssuedOnCreate(ev.ID) {
 			log.Info("certificate was issued while the container was starting, restarting it once")
 			d.restart(ctx, log, ev.ID)
 		}
-		return
+		return false
 	}
 	d.renewer.Start(ctx, target, b.NotBefore, b.NotAfter)
 
 	switch {
-	case ev.Action == docker.ActionCreate:
-		// Not running yet, but it may start before this handler returns.
-		d.mu.Lock()
-		d.issuedOnCreate[ev.ID] = true
-		d.mu.Unlock()
 	case ev.Action == docker.ActionStart || status.State == certs.StateMissing:
 		log.Info("container started without a certificate, restarting it")
 		d.restart(ctx, log, ev.ID)
 	default:
 		if cfg.Reload.Kind == labels.ReloadNone {
-			return
+			return false
 		}
 		log.Info("reloading container", "reload", cfg.Reload.String())
 		if err := d.reloader.Reload(ctx, ev.ID, cfg.Reload); err != nil {
@@ -211,13 +275,14 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) {
 			log.Error("reload failed", "reload", cfg.Reload.String(), "error", err)
 		}
 	}
+	return false
 }
 
-// ensure checks the files of cfg.Name, for container id, and replaces them if they are missing
+// ensure checks the files of cfg.Name, for the container of ev, and replaces them if they are missing
 // or not valid. It holds the lock of the name, so that a renewal does not
 // write the same files at the same time. It returns the new bundle, or nil
 // if the files were valid. ok is false if it failed; the error is logged.
-func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, id string, cfg labels.Config) (status certs.Status, b *certs.Bundle, ok bool) {
+func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, ev docker.Event, cfg labels.Config) (status certs.Status, b *certs.Bundle, ok bool) {
 	unlock, err := d.locks.Lock(ctx, cfg.Name)
 	if err != nil {
 		log.Warn("stopped while waiting for the certificate files", "error", err)
@@ -232,7 +297,7 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, id string, cfg la
 		return status, nil, false
 	}
 	if status.State == certs.StateValid {
-		d.Metrics.SetExpiry(id, cfg.Name, status.NotAfter)
+		d.setExpiry(ev, cfg.Name, status.NotAfter)
 		log.Info("certificate is valid", "expires", status.NotAfter)
 		return status, nil, true
 	}
@@ -251,9 +316,17 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, id string, cfg la
 		log.Error("cannot write certificate files", "error", err)
 		return status, nil, false
 	}
-	d.Metrics.SetExpiry(id, cfg.Name, b.NotAfter)
+	d.setExpiry(ev, cfg.Name, b.NotAfter)
 	log.Info("certificate written", "expires", b.NotAfter)
 	return status, b, true
+}
+
+// setExpiry records the expiry for a running container. A created container
+// may never start, and its certificate is not renewed until then.
+func (d *Daemon) setExpiry(ev docker.Event, name string, notAfter time.Time) {
+	if ev.Action != docker.ActionCreate {
+		d.Metrics.SetExpiry(ev.ID, name, notAfter)
+	}
 }
 
 // takeIssuedOnCreate reports whether the certificate of container id was

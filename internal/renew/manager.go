@@ -90,7 +90,8 @@ func NewManager(issuer Issuer, store Store, reloader Reloader, locks *certs.Lock
 // renewal for another certificate is stopped and replaced. If step.renew is
 // false, Start only stops the old renewal.
 //
-// The renewal stops when ctx is canceled or Stop is called.
+// The renewal stops when ctx is canceled or Stop is called. Call Stop when
+// the container stops: a restart reload would start it again.
 func (m *Manager) Start(ctx context.Context, t Target, notBefore, notAfter time.Time) {
 	log := m.logFor(t)
 	if !t.Config.Renew {
@@ -99,6 +100,9 @@ func (m *Manager) Start(ctx context.Context, t Target, notBefore, notAfter time.
 		return
 	}
 
+	// Stop cancels only ctx. A restart reload makes the container stop, so
+	// Stop is called during the reload and must not interrupt it.
+	reloadCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	j := &job{cancel: cancel, done: make(chan struct{}), notAfter: notAfter}
 
@@ -120,11 +124,12 @@ func (m *Manager) Start(ctx context.Context, t Target, notBefore, notAfter time.
 
 	m.wg.Go(func() {
 		defer close(j.done)
-		m.run(ctx, log, t, j, notBefore, notAfter)
+		m.run(ctx, reloadCtx, log, t, j, notBefore, notAfter)
 	})
 }
 
-// Stop stops the renewal of container id and waits until it has stopped.
+// Stop stops the renewal of container id and waits until it has stopped. A
+// reload in progress is finished first.
 // It does nothing if no renewal is running for id.
 func (m *Manager) Stop(id string) {
 	m.mu.Lock()
@@ -144,8 +149,9 @@ func (m *Manager) Wait() {
 	m.wg.Wait()
 }
 
-// run renews the certificate of t until ctx is canceled.
-func (m *Manager) run(ctx context.Context, log *slog.Logger, t Target, j *job, notBefore, notAfter time.Time) {
+// run renews the certificate of t until ctx is canceled. Reloads use
+// reloadCtx.
+func (m *Manager) run(ctx, reloadCtx context.Context, log *slog.Logger, t Target, j *job, notBefore, notAfter time.Time) {
 	wait := m.schedule(notBefore, notAfter, time.Now())
 	failures := 0
 
@@ -177,7 +183,15 @@ func (m *Manager) run(ctx context.Context, log *slog.Logger, t Target, j *job, n
 		m.mu.Lock()
 		j.notAfter = b.NotAfter
 		m.mu.Unlock()
-		m.reload(ctx, log, t)
+
+		// The container may have stopped during the renewal.
+		if ctx.Err() != nil {
+			return
+		}
+		m.reload(reloadCtx, log, t)
+		if ctx.Err() != nil {
+			return
+		}
 
 		failures = 0
 		notBefore, notAfter = b.NotBefore, b.NotAfter

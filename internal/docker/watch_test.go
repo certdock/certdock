@@ -158,7 +158,7 @@ func TestRunSyncThenEvents(t *testing.T) {
 		}
 	}
 
-	for _, action := range []events.Action{events.ActionCreate, events.ActionStart, events.ActionDestroy} {
+	for _, action := range []events.Action{events.ActionCreate, events.ActionStart, events.ActionDie, events.ActionDestroy} {
 		stream.msgs <- message(action, "id3", "app", "")
 		ev := next(t, got)
 		if ev.Action != Action(action) || ev.ID != "id3" || ev.Name != "app" || ev.Labels["step.enable"] != "true" {
@@ -196,8 +196,8 @@ func TestRunFilters(t *testing.T) {
 			t.Errorf("event filter %s=%s missing: %v", term, value, ef)
 		}
 	}
-	if !ef["event"]["start"] || !ef["event"]["destroy"] || len(ef["event"]) != 3 {
-		t.Errorf("event filter events = %v, want create, start, destroy", ef["event"])
+	if !ef["event"]["start"] || !ef["event"]["die"] || !ef["event"]["destroy"] || len(ef["event"]) != 4 {
+		t.Errorf("event filter events = %v, want create, start, die, destroy", ef["event"])
 	}
 	lf := api.listOpts[0].Filters
 	if !lf["label"]["step.enable=true"] || len(lf) != 1 {
@@ -275,6 +275,38 @@ func TestRunReconnects(t *testing.T) {
 	if w.Connected() {
 		t.Error("Connected() = true after Run returned")
 	}
+}
+
+func TestRunReportsMissedStops(t *testing.T) {
+	first := newFakeStream()
+	running := []container.Summary{
+		summary("id1", "web", "media"), summary("id2", "db", "media"), summary("id3", "other", "games"),
+	}
+	api := &fakeAPI{
+		lists:   []listResult{{items: running}, {items: []container.Summary{summary("id2", "db", "media")}}},
+		streams: []*fakeStream{first},
+	}
+	w := NewWatcher(api, []string{"media"}, discard())
+	w.retryDelay = time.Millisecond
+	got, _ := start(t, w)
+	next(t, got)
+	next(t, got)
+
+	// id4 stops while connected, so it is reported only then.
+	first.msgs <- message(events.ActionStart, "id4", "job", "media")
+	first.msgs <- message(events.ActionDie, "id4", "job", "media")
+	next(t, got)
+	next(t, got)
+
+	// id1 and id3 are gone after the reconnect; id3 was never managed.
+	first.errs <- io.EOF
+	if ev := next(t, got); ev.Action != ActionDie || ev.ID != "id1" || ev.Name != "web" {
+		t.Errorf("got %+v, want die of id1 web", ev)
+	}
+	if ev := next(t, got); ev.Action != ActionSync || ev.ID != "id2" {
+		t.Errorf("got %+v, want sync of id2", ev)
+	}
+	none(t, got)
 }
 
 func TestRunClosedErrorChannel(t *testing.T) {

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/llewis1234/certdock/internal/labels"
@@ -28,11 +30,14 @@ const DefaultRetryDelay = 5 * time.Second
 type Action string
 
 // The actions. ActionSync reports a container that was already running when
-// the watcher connected (or reconnected) to Docker.
+// the watcher connected (or reconnected) to Docker. ActionDie reports a
+// container that stopped for any reason, or that is not running any more
+// after a reconnect.
 const (
 	ActionSync    Action = "sync"
 	ActionCreate  Action = "create"
 	ActionStart   Action = "start"
+	ActionDie     Action = "die"
 	ActionDestroy Action = "destroy"
 )
 
@@ -43,8 +48,8 @@ type Event struct {
 	Name   string    // container name, without the leading "/"
 	Time   time.Time // when Docker emitted the event; zero for ActionSync
 
-	// Labels holds the container labels. For create, start and destroy
-	// events, Docker adds a few other attributes, such as "name" and
+	// Labels holds the container labels. It is empty for a container that
+	// disappeared during a reconnect. For events, Docker adds a few other attributes, such as "name" and
 	// "image". They are not step.* labels, so labels.Parse ignores them.
 	Labels map[string]string
 }
@@ -63,12 +68,16 @@ type Watcher struct {
 	log        *slog.Logger
 	retryDelay time.Duration
 	connected  atomic.Bool
+
+	// known holds the names of the reported containers that have not
+	// stopped, by ID. Only the goroutine that runs Run uses it.
+	known map[string]string
 }
 
 // NewWatcher returns a watcher. If projects is not empty, only containers
 // whose Compose project is in the list are reported.
 func NewWatcher(api API, projects []string, log *slog.Logger) *Watcher {
-	return &Watcher{api: api, projects: projects, log: log, retryDelay: DefaultRetryDelay}
+	return &Watcher{api: api, projects: projects, log: log, retryDelay: DefaultRetryDelay, known: map[string]string{}}
 }
 
 // Connected reports whether the watcher follows the event stream of Docker.
@@ -78,10 +87,11 @@ func (w *Watcher) Connected() bool {
 }
 
 // Run calls handle for each running managed container, then for each
-// create, start and destroy event, until ctx is cancelled. If Docker cannot
-// be reached or the event stream fails, Run waits, reconnects and reports
-// the running containers again. A container can therefore be reported more
-// than once, and handle must accept that.
+// create, start, die and destroy event, until ctx is cancelled. If Docker
+// cannot be reached or the event stream fails, Run waits, reconnects,
+// reports ActionDie for the containers that are gone, and reports the
+// running containers again. A container can therefore be reported more than
+// once, and handle must accept that.
 //
 // handle is called from the goroutine that runs Run, one event at a time.
 // Run returns when ctx is cancelled.
@@ -115,7 +125,7 @@ func (w *Watcher) watch(ctx context.Context, handle func(Event)) error {
 	stream := w.api.Events(ctx, client.EventsListOptions{
 		Filters: managedFilter().
 			Add("type", "container").
-			Add("event", string(ActionCreate), string(ActionStart), string(ActionDestroy)),
+			Add("event", string(ActionCreate), string(ActionStart), string(ActionDie), string(ActionDestroy)),
 	})
 
 	list, err := w.api.ContainerList(ctx, client.ContainerListOptions{Filters: managedFilter()})
@@ -125,6 +135,7 @@ func (w *Watcher) watch(ctx context.Context, handle func(Event)) error {
 	w.connected.Store(true)
 	defer w.connected.Store(false)
 	w.log.Debug("connected to docker", "running", len(list.Items))
+	w.reportGone(handle, list.Items)
 	for _, c := range list.Items {
 		w.report(handle, Event{Action: ActionSync, ID: c.ID, Name: containerName(c.Names), Labels: c.Labels})
 	}
@@ -150,12 +161,30 @@ func (w *Watcher) watch(ctx context.Context, handle func(Event)) error {
 	}
 }
 
+// reportGone reports the known containers that are not in running. Their
+// die or destroy event was missed while Docker was not connected.
+func (w *Watcher) reportGone(handle func(Event), running []container.Summary) {
+	gone := maps.Clone(w.known)
+	for _, c := range running {
+		delete(gone, c.ID)
+	}
+	for id, name := range gone {
+		delete(w.known, id)
+		handle(Event{Action: ActionDie, ID: id, Name: name})
+	}
+}
+
 // report calls handle if the container's project is managed.
 func (w *Watcher) report(handle func(Event), ev Event) {
 	if len(w.projects) > 0 && !slices.Contains(w.projects, ev.Labels[LabelProject]) {
 		w.log.Debug("skipping container outside CERTDOCK_PROJECTS",
 			"container", ev.Name, "project", ev.Labels[LabelProject])
 		return
+	}
+	if ev.Action == ActionDie || ev.Action == ActionDestroy {
+		delete(w.known, ev.ID)
+	} else {
+		w.known[ev.ID] = ev.Name
 	}
 	handle(ev)
 }

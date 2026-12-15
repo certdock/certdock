@@ -78,7 +78,7 @@ Commands:
   issue   Get one certificate from step-ca and write site.crt, site.key
           and root.crt to $CERTDOCK_CERT_DIR/<name>/.
   watch   Print the containers that certdock manages, then follow their
-          create, start and destroy events. Press Ctrl-C to stop.
+          create, start, die and destroy events. Press Ctrl-C to stop.
   healthcheck
           Exit with 0 if the daemon on this host is connected to Docker,
           and with 1 if not. For container health checks.
@@ -345,7 +345,7 @@ func describe(ev docker.Event, now time.Time) string {
 	}
 	head := fmt.Sprintf("%s %-7s %s (%s)", now.Format("15:04:05"), ev.Action, ev.Name, id)
 
-	if ev.Action == docker.ActionDestroy {
+	if ev.Action == docker.ActionDie || ev.Action == docker.ActionDestroy {
 		return head
 	}
 	c, err := labels.Parse(ev.Labels)

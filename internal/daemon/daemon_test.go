@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -133,6 +134,11 @@ func TestHandle(t *testing.T) {
 			wantLog: "invalid labels, skipping container", wantNoCheck: true,
 		},
 
+		{
+			name: "die", action: docker.ActionDie, status: missing,
+			wantLog: "no renewal until it starts", wantNoCheck: true,
+		},
+
 		// Files valid.
 		{name: "sync, valid", action: docker.ActionSync, status: valid, wantLog: "certificate is valid"},
 		{name: "create, valid", action: docker.ActionCreate, eventTime: t0, status: valid, wantLog: "certificate is valid"},
@@ -205,8 +211,9 @@ func TestHandle(t *testing.T) {
 			r := renewerOf(d)
 			var wantStarts, wantStops []string
 			switch {
-			case tt.action == docker.ActionDestroy:
+			case tt.action == docker.ActionDestroy || tt.action == docker.ActionDie:
 				wantStops = []string{"c1"}
+			case tt.action == docker.ActionCreate: // renewed from the start event on
 			case tt.wantIssue:
 				wantStarts = []string{"c1 app-1 app.lab.internal until 12:00:00"} // new certificate, t0 + 24h
 			case !tt.wantNoCheck:
@@ -286,7 +293,10 @@ func TestHandleErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d, logs := newTest(tt.store, tt.issuer, tt.reloader)
 			d.Metrics = metrics.New()
-			d.Handle(context.Background(), docker.Event{Action: tt.action, ID: "c1", Time: t0, Labels: testLabels(nil)})
+			retry := d.Handle(context.Background(), docker.Event{Action: tt.action, ID: "c1", Time: t0, Labels: testLabels(nil)})
+			if want := tt.wantFailed == "issue"; retry != want {
+				t.Errorf("Handle() = %v, want %v", retry, want)
+			}
 			if want := `certdock_failures_total{operation="` + tt.wantFailed + `"} 1`; !strings.Contains(scrape(d.Metrics), want) {
 				t.Errorf("metrics do not contain %q", want)
 			}
@@ -464,13 +474,14 @@ type recordingHandler struct {
 	release chan struct{}
 }
 
-func (h *recordingHandler) handle(ctx context.Context, ev docker.Event) {
+func (h *recordingHandler) handle(ctx context.Context, ev docker.Event) bool {
 	if ev.ID == "slow" {
 		<-h.release
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.handled = append(h.handled, ev.ID+" "+string(ev.Action))
+	return false
 }
 
 func (h *recordingHandler) list() []string {
@@ -539,6 +550,74 @@ func TestDispatchDropsQueuedEventsOnCancel(t *testing.T) {
 	})
 }
 
+func TestDispatchRetries(t *testing.T) {
+	const s = time.Second
+	tests := []struct {
+		name string
+		fail int // the first calls that fail
+		// events are dispatched at these times after the start
+		events map[time.Duration]docker.Action
+		want   []string
+	}{
+		{
+			name: "until it succeeds", fail: 3,
+			events: map[time.Duration]docker.Action{0: docker.ActionStart},
+			want:   []string{"0s start", "30s start", "1m30s start", "3m30s start"},
+		},
+		{
+			name: "a newer event replaces it", fail: 2,
+			events: map[time.Duration]docker.Action{0: docker.ActionCreate, 10 * s: docker.ActionStart},
+			want:   []string{"0s create", "10s start", "1m10s start"},
+		},
+		{
+			name: "not after the container stopped", fail: 1,
+			events: map[time.Duration]docker.Action{0: docker.ActionStart, 10 * s: docker.ActionDie},
+			want:   []string{"0s start", "10s die"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d, _ := newTest(&fakeStore{}, &fakeIssuer{}, &fakeReloader{})
+				start := time.Now()
+				var got []string
+				d.handle = func(_ context.Context, ev docker.Event) bool {
+					got = append(got, time.Since(start).String()+" "+string(ev.Action))
+					return len(got) <= tt.fail
+				}
+				for _, at := range slices.Sorted(maps.Keys(tt.events)) {
+					time.Sleep(at - time.Since(start))
+					d.Dispatch(t.Context(), docker.Event{ID: "c1", Action: tt.events[at]})
+					synctest.Wait()
+				}
+				d.Wait()
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("handled %q, want %q", got, tt.want)
+				}
+				if len(d.queues) != 0 {
+					t.Errorf("queues = %v, want none left", d.queues)
+				}
+			})
+		})
+	}
+}
+
+func TestDispatchCancelWhileWaitingToRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newTest(&fakeStore{}, &fakeIssuer{}, &fakeReloader{})
+		calls := 0
+		d.handle = func(context.Context, docker.Event) bool { calls++; return true }
+		ctx, cancel := context.WithCancel(t.Context())
+		d.Dispatch(ctx, docker.Event{ID: "c1", Action: docker.ActionStart})
+		synctest.Wait()
+		cancel()
+		d.Wait()
+		if calls != 1 {
+			t.Errorf("handled %d times, want 1", calls)
+		}
+	})
+}
+
 // scrape returns the metrics as Prometheus reads them.
 func scrape(m *metrics.Metrics) string {
 	rec := httptest.NewRecorder()
@@ -556,13 +635,17 @@ func TestExpiryMetric(t *testing.T) {
 
 			// Without renewal, the expiry matters most.
 			l := testLabels(map[string]string{labels.KeyRenew: "false"})
-			d.Handle(t.Context(), docker.Event{Action: docker.ActionCreate, ID: "c1", Labels: l})
-			if got := scrape(d.Metrics); !strings.Contains(got, series) {
-				t.Error("expiry is not reported")
-			}
-			d.Handle(t.Context(), docker.Event{Action: docker.ActionDestroy, ID: "c1"})
-			if got := scrape(d.Metrics); strings.Contains(got, series) {
-				t.Error("expiry is still reported after destroy")
+			for _, step := range []struct {
+				action docker.Action
+				want   bool
+			}{
+				{docker.ActionCreate, false}, {docker.ActionStart, true}, {docker.ActionDie, false},
+				{docker.ActionStart, true}, {docker.ActionDestroy, false},
+			} {
+				d.Handle(t.Context(), docker.Event{Action: step.action, ID: "c1", Labels: l})
+				if got := strings.Contains(scrape(d.Metrics), series); got != step.want {
+					t.Errorf("after %s: expiry reported = %v, want %v", step.action, got, step.want)
+				}
 			}
 		})
 	}
