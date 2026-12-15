@@ -1,9 +1,10 @@
 # Known vulnerabilities that are accepted for now. See scripts/vulncheck.sh.
 #
-# go-jose v3 has no fixed release, and the step-ca SDK does not build with
-# v4 yet. The effect is a crash or high CPU use. The data that triggers it
-# comes only from the configured CA, over a verified TLS connection, or from
-# certdock itself.
+# go-jose v3 has no fixed release. The step-ca SDK uses v4 on its main
+# branch, but not in a release yet (the latest is v0.30.2). Remove these
+# entries when updating to the next release. The effect is a crash or high
+# CPU use. The data that triggers it comes only from the configured CA, over
+# a verified TLS connection, or from certdock itself.
 GO-2026-6810
 GO-2026-6811
 GO-2026-6812
