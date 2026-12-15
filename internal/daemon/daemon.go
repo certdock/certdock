@@ -13,6 +13,7 @@ import (
 	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/llewis1234/certdock/internal/metrics"
 	"github.com/llewis1234/certdock/internal/renew"
 )
 
@@ -60,6 +61,9 @@ type Daemon struct {
 	// AllowExec allows step.reload=exec:. If it is false, containers with
 	// that label are skipped, before any call to the CA.
 	AllowExec bool
+
+	// Metrics records certificates and failures. It may be nil.
+	Metrics *metrics.Metrics
 
 	issuer   Issuer
 	store    Store
@@ -156,6 +160,7 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) {
 	if ev.Action == docker.ActionDestroy {
 		d.takeIssuedOnCreate(ev.ID)
 		d.renewer.Stop(ev.ID)
+		d.Metrics.Remove(ev.ID)
 		log.Info("container removed, keeping certificate files")
 		return
 	}
@@ -172,7 +177,7 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) {
 	log = log.With("name", cfg.Name)
 	target := renew.Target{ID: ev.ID, Container: ev.Name, Config: cfg}
 
-	status, b, ok := d.ensure(ctx, log, cfg)
+	status, b, ok := d.ensure(ctx, log, ev.ID, cfg)
 	if !ok {
 		return
 	}
@@ -202,16 +207,17 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) {
 		}
 		log.Info("reloading container", "reload", cfg.Reload.String())
 		if err := d.reloader.Reload(ctx, ev.ID, cfg.Reload); err != nil {
+			d.Metrics.Failed(metrics.OpReload)
 			log.Error("reload failed", "reload", cfg.Reload.String(), "error", err)
 		}
 	}
 }
 
-// ensure checks the files of cfg.Name and replaces them if they are missing
+// ensure checks the files of cfg.Name, for container id, and replaces them if they are missing
 // or not valid. It holds the lock of the name, so that a renewal does not
 // write the same files at the same time. It returns the new bundle, or nil
 // if the files were valid. ok is false if it failed; the error is logged.
-func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, cfg labels.Config) (status certs.Status, b *certs.Bundle, ok bool) {
+func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, id string, cfg labels.Config) (status certs.Status, b *certs.Bundle, ok bool) {
 	unlock, err := d.locks.Lock(ctx, cfg.Name)
 	if err != nil {
 		log.Warn("stopped while waiting for the certificate files", "error", err)
@@ -221,10 +227,12 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, cfg labels.Config
 
 	status, err = d.store.Check(cfg.Name, cfg.SANs, cfg.Duration, d.issuer.Root(), d.now())
 	if err != nil {
+		d.Metrics.Failed(metrics.OpIssue)
 		log.Error("cannot check certificate files", "error", err)
 		return status, nil, false
 	}
 	if status.State == certs.StateValid {
+		d.Metrics.SetExpiry(id, cfg.Name, status.NotAfter)
 		log.Info("certificate is valid", "expires", status.NotAfter)
 		return status, nil, true
 	}
@@ -234,13 +242,16 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, cfg labels.Config
 	defer cancel()
 	b, err = d.issuer.Issue(issueCtx, cfg.Name, cfg.SANs, cfg.Duration)
 	if err != nil {
+		d.Metrics.Failed(metrics.OpIssue)
 		log.Error("cannot issue certificate", "error", err)
 		return status, nil, false
 	}
 	if err := d.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner}); err != nil {
+		d.Metrics.Failed(metrics.OpIssue)
 		log.Error("cannot write certificate files", "error", err)
 		return status, nil, false
 	}
+	d.Metrics.SetExpiry(id, cfg.Name, b.NotAfter)
 	log.Info("certificate written", "expires", b.NotAfter)
 	return status, b, true
 }
@@ -258,6 +269,7 @@ func (d *Daemon) takeIssuedOnCreate(id string) bool {
 
 func (d *Daemon) restart(ctx context.Context, log *slog.Logger, id string) {
 	if err := d.reloader.Restart(ctx, id); err != nil {
+		d.Metrics.Failed(metrics.OpReload)
 		log.Error("restart failed", "error", err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/llewis1234/certdock/internal/metrics"
 )
 
 // lifetime of the fake certificates. Without jitter, they are renewed
@@ -616,6 +618,32 @@ func TestManagerWaitsForLock(t *testing.T) {
 
 		if got := offsets(e.start, e.issuer.Renews()); !slices.Equal(got, []time.Duration{24 * time.Minute}) {
 			t.Errorf("renewals at %v, want 24m (when the lock was freed)", got)
+		}
+	})
+}
+
+func TestManagerMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv()
+		e.m.Metrics = metrics.New()
+		e.issuer.renewErrs = []error{errors.New("CA unavailable")}
+		e.reloader.err = errors.New("no such container")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); e.m.Wait() }()
+
+		e.startTarget(ctx, testTarget())
+		advance(30 * time.Minute)
+
+		rec := httptest.NewRecorder()
+		e.m.Metrics.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		for _, want := range []string{
+			`certdock_certificate_expiration_timestamp_seconds{name="app.lab.internal"}`,
+			`certdock_failures_total{operation="renew"} 1`,
+			`certdock_failures_total{operation="reload"} 1`,
+		} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("metrics do not contain %q", want)
+			}
 		}
 	})
 }

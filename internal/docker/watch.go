@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/moby/moby/client"
@@ -61,12 +62,19 @@ type Watcher struct {
 	projects   []string
 	log        *slog.Logger
 	retryDelay time.Duration
+	connected  atomic.Bool
 }
 
 // NewWatcher returns a watcher. If projects is not empty, only containers
 // whose Compose project is in the list are reported.
 func NewWatcher(api API, projects []string, log *slog.Logger) *Watcher {
 	return &Watcher{api: api, projects: projects, log: log, retryDelay: DefaultRetryDelay}
+}
+
+// Connected reports whether the watcher follows the event stream of Docker.
+// It is false before the first connection and while reconnecting.
+func (w *Watcher) Connected() bool {
+	return w.connected.Load()
 }
 
 // Run calls handle for each running managed container, then for each
@@ -114,6 +122,8 @@ func (w *Watcher) watch(ctx context.Context, handle func(Event)) error {
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
 	}
+	w.connected.Store(true)
+	defer w.connected.Store(false)
 	w.log.Debug("connected to docker", "running", len(list.Items))
 	for _, c := range list.Items {
 		w.report(handle, Event{Action: ActionSync, ID: c.ID, Name: containerName(c.Names), Labels: c.Labels})

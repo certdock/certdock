@@ -10,6 +10,7 @@ import (
 	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/llewis1234/certdock/internal/metrics"
 )
 
 // RenewTimeout limits one renewal: loading the files, getting the
@@ -48,6 +49,9 @@ type Target struct {
 
 // Manager runs one renewal goroutine per container.
 type Manager struct {
+	// Metrics records renewals and failures. It may be nil.
+	Metrics *metrics.Metrics
+
 	issuer   Issuer
 	store    Store
 	reloader Reloader
@@ -155,12 +159,13 @@ func (m *Manager) run(ctx context.Context, log *slog.Logger, t Target, j *job, n
 		case <-timer.C:
 		}
 
-		b, err := m.renew(ctx, log, t.Config)
+		b, err := m.renew(ctx, log, t)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			failures++
+			m.Metrics.Failed(metrics.OpRenew)
 			wait = Backoff(failures)
 			log.Error("renewal failed", "error", err, "attempt", failures, "retry_in", wait)
 			continue
@@ -183,7 +188,8 @@ func (m *Manager) run(ctx context.Context, log *slog.Logger, t Target, j *job, n
 // renew gets a new certificate and writes it, while it holds the lock of
 // the certificate name. It renews over mutual TLS when the current files
 // can be used, and gets a new certificate otherwise.
-func (m *Manager) renew(ctx context.Context, log *slog.Logger, cfg labels.Config) (*certs.Bundle, error) {
+func (m *Manager) renew(ctx context.Context, log *slog.Logger, t Target) (*certs.Bundle, error) {
+	cfg := t.Config
 	ctx, cancel := context.WithTimeout(ctx, RenewTimeout)
 	defer cancel()
 
@@ -212,6 +218,7 @@ func (m *Manager) renew(ctx context.Context, log *slog.Logger, cfg labels.Config
 	if err := m.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner}); err != nil {
 		return nil, err
 	}
+	m.Metrics.SetExpiry(t.ID, cfg.Name, b.NotAfter)
 	return b, nil
 }
 
@@ -224,6 +231,7 @@ func (m *Manager) reload(ctx context.Context, log *slog.Logger, t Target) {
 	}
 	log.Info("reloading container", "reload", r.String())
 	if err := m.reloader.Reload(ctx, t.ID, r); err != nil {
+		m.Metrics.Failed(metrics.OpReload)
 		log.Error("reload failed", "reload", r.String(), "error", err)
 	}
 }

@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -22,7 +24,9 @@ import (
 	"github.com/llewis1234/certdock/internal/daemon"
 	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/llewis1234/certdock/internal/metrics"
 	"github.com/llewis1234/certdock/internal/renew"
+	"github.com/llewis1234/certdock/internal/server"
 )
 
 // issueTimeout limits one issue command, from connecting to the CA to
@@ -31,6 +35,9 @@ const issueTimeout = time.Minute
 
 // pingTimeout limits the first check that Docker can be reached.
 const pingTimeout = 5 * time.Second
+
+// healthTimeout limits one healthcheck command.
+const healthTimeout = 3 * time.Second
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -51,6 +58,8 @@ func run(args []string, out io.Writer) error {
 		return issue(args[1:], out)
 	case "watch":
 		return watch(args[1:], out)
+	case "healthcheck":
+		return healthcheck(args[1:])
 	case "help", "-h", "--help":
 		usage(out)
 		return nil
@@ -70,6 +79,9 @@ Commands:
           and root.crt to $CERTDOCK_CERT_DIR/<name>/.
   watch   Print the containers that certdock manages, then follow their
           create, start and destroy events. Press Ctrl-C to stop.
+  healthcheck
+          Exit with 0 if the daemon on this host is connected to Docker,
+          and with 1 if not. For container health checks.
 
 Run "certdock <command> -h" for the options of a command.
 
@@ -77,6 +89,8 @@ Settings (environment variables):
   CERTDOCK_CA_URL, CERTDOCK_ROOT, CERTDOCK_PROVISIONER,
   CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (run, issue)
   CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL, CERTDOCK_LOG_FORMAT (json or text)
+  CERTDOCK_LISTEN (address of /healthz and /metrics, default :9310, or off)
+  CERTDOCK_ALLOW_EXEC (run; allow step.reload=exec:, default false)
   DOCKER_HOST (default unix:///var/run/docker.sock)
 `)
 }
@@ -119,9 +133,18 @@ func runDaemon(args []string) error {
 		return err
 	}
 
+	// Open the port before starting, so that a port in use is an error.
+	var listener net.Listener
+	if cfg.Listen != config.ListenOff {
+		listener, err = net.Listen("tcp", cfg.Listen)
+		if err != nil {
+			return fmt.Errorf("%s: %w", config.EnvListen, err)
+		}
+	}
+
 	log.Info("certdock started",
 		"ca", cfg.CAURL, "provisioner", cfg.Provisioner, "cert_dir", cfg.CertDir,
-		"docker", cli.DaemonHost(), "projects", cfg.Projects, "allow_exec", cfg.AllowExec)
+		"docker", cli.DaemonHost(), "projects", cfg.Projects, "allow_exec", cfg.AllowExec, "listen", cfg.Listen)
 	if cfg.AllowExec {
 		log.Warn("exec reloads are on (CERTDOCK_ALLOW_EXEC=true): certdock can run commands in containers, which gives it root access to the host")
 	}
@@ -129,11 +152,24 @@ func runDaemon(args []string) error {
 	store := certs.Store{Dir: cfg.CertDir}
 	reloader := docker.NewReloader(cli)
 	locks := &certs.Locks{}
+	m := metrics.New()
 	renewals := renew.NewManager(issuer, store, reloader, locks, log)
+	renewals.Metrics = m
 	d := daemon.New(issuer, store, reloader, renewals, locks, log)
 	d.AllowExec = cfg.AllowExec
+	d.Metrics = m
+	watcher := docker.NewWatcher(cli, cfg.Projects, log)
 
-	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {
+	var httpServer sync.WaitGroup
+	if listener != nil {
+		httpServer.Go(func() {
+			if err := server.Serve(ctx, listener, server.Handler(watcher.Connected, m.Handler())); err != nil {
+				log.Error("health check and metrics stopped", "error", err)
+			}
+		})
+	}
+
+	watcher.Run(ctx, func(ev docker.Event) {
 		d.Dispatch(ctx, ev)
 	})
 
@@ -141,6 +177,7 @@ func runDaemon(args []string) error {
 	// progress to stop before exiting.
 	d.Wait()
 	renewals.Wait()
+	httpServer.Wait()
 	log.Info("certdock stopped")
 	return nil
 }
@@ -274,6 +311,31 @@ func watch(args []string, out io.Writer) error {
 	return nil
 }
 
+// healthcheck runs "certdock healthcheck".
+func healthcheck(args []string) error {
+	fs := flag.NewFlagSet("certdock healthcheck", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+
+	cfg, err := config.LoadWithoutCA()
+	if err != nil {
+		return err
+	}
+	if cfg.Listen == config.ListenOff {
+		return fmt.Errorf("no health check: %s is %s", config.EnvListen, config.ListenOff)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), healthTimeout)
+	defer cancel()
+	return server.Check(ctx, cfg.Listen)
+}
+
 // describe returns one line for a watch event: the time, the action, the
 // container and either its parsed settings or why its labels are invalid.
 func describe(ev docker.Event, now time.Time) string {
@@ -310,6 +372,13 @@ func newLogger(w io.Writer, level, format string) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: l}
 	if format == "text" {
 		return slog.New(slog.NewTextHandler(w, opts))
+	}
+	// The JSON handler writes durations as nanoseconds. Write "2m46s".
+	opts.ReplaceAttr = func(_ []string, a slog.Attr) slog.Attr {
+		if a.Value.Kind() == slog.KindDuration {
+			a.Value = slog.StringValue(a.Value.Duration().String())
+		}
+		return a
 	}
 	return slog.New(slog.NewJSONHandler(w, opts))
 }

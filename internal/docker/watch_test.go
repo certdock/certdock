@@ -245,10 +245,16 @@ func TestRunReconnects(t *testing.T) {
 	}
 	w := NewWatcher(api, nil, discard())
 	w.retryDelay = time.Millisecond
-	got, _ := start(t, w)
+	if w.Connected() {
+		t.Error("Connected() = true before Run")
+	}
+	got, stop := start(t, w)
 
 	if ev := next(t, got); ev.ID != "id1" || ev.Action != ActionSync {
 		t.Fatalf("first connection: got %+v", ev)
+	}
+	if !w.Connected() {
+		t.Error("Connected() = false after the first sync")
 	}
 
 	// The stream ends; the next connection fails to list; the third works
@@ -263,6 +269,11 @@ func TestRunReconnects(t *testing.T) {
 	second.msgs <- message(events.ActionDestroy, "id2", "db", "")
 	if ev := next(t, got); ev.ID != "id2" || ev.Action != ActionDestroy {
 		t.Errorf("got %+v, want destroy id2", ev)
+	}
+
+	stop()
+	if w.Connected() {
+		t.Error("Connected() = true after Run returned")
 	}
 }
 

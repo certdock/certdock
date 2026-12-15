@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -23,7 +24,13 @@ const (
 	EnvLogLevel     = "CERTDOCK_LOG_LEVEL"
 	EnvLogFormat    = "CERTDOCK_LOG_FORMAT"
 	EnvAllowExec    = "CERTDOCK_ALLOW_EXEC"
+	EnvListen       = "CERTDOCK_LISTEN"
 )
+
+// ListenOff is the value of CERTDOCK_LISTEN that turns the HTTP server off.
+const ListenOff = "off"
+
+const defaultListen = ":9310"
 
 var (
 	logLevels  = []string{"debug", "info", "warn", "error"}
@@ -41,6 +48,7 @@ type Config struct {
 	LogLevel     string   // debug, info, warn or error
 	LogFormat    string   // json or text
 	AllowExec    bool     // allow step.reload=exec:; off by default
+	Listen       string   // host:port of the health check and metrics, or ListenOff
 }
 
 // Load reads the configuration from the environment. It returns one error
@@ -49,9 +57,8 @@ func Load() (Config, error) {
 	return load(os.Getenv, true)
 }
 
-// LoadWithoutCA reads only the settings that do not concern step-ca:
-// CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL and CERTDOCK_LOG_FORMAT. Commands that do not issue
-// certificates use it.
+// LoadWithoutCA does not require the step-ca settings. Commands that do not
+// issue certificates use it.
 func LoadWithoutCA() (Config, error) {
 	return load(os.Getenv, false)
 }
@@ -68,12 +75,16 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		Projects:     splitList(getenv(EnvProjects)),
 		LogLevel:     strings.ToLower(strings.TrimSpace(getenv(EnvLogLevel))),
 		LogFormat:    strings.ToLower(strings.TrimSpace(getenv(EnvLogFormat))),
+		Listen:       strings.TrimSpace(getenv(EnvListen)),
 	}
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
 	}
 	if cfg.LogFormat == "" {
 		cfg.LogFormat = "json"
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = defaultListen
 	}
 
 	var errs []error
@@ -102,6 +113,12 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 			errs = append(errs, fmt.Errorf("%s must be true or false, got %q", EnvAllowExec, raw))
 		}
 		cfg.AllowExec = v
+	}
+	if cfg.Listen != ListenOff {
+		_, port, err := net.SplitHostPort(cfg.Listen)
+		if n, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil || n == 0 {
+			errs = append(errs, fmt.Errorf("%s must be host:port, :port or %s, got %q", EnvListen, ListenOff, cfg.Listen))
+		}
 	}
 	if !slices.Contains(logLevels, cfg.LogLevel) {
 		errs = append(errs, fmt.Errorf("%s must be one of %s, got %q", EnvLogLevel, strings.Join(logLevels, ", "), cfg.LogLevel))

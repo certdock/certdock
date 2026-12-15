@@ -3,10 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/llewis1234/certdock/internal/config"
 	"github.com/llewis1234/certdock/internal/docker"
 )
 
@@ -61,13 +66,13 @@ func TestNewLogger(t *testing.T) {
 	var buf bytes.Buffer
 	log := newLogger(&buf, "info", "json")
 	log.Debug("hidden")
-	log.Info("certificate written", "name", "app.example.internal")
+	log.Info("certificate written", "name", "app.example.internal", "in", 166*time.Second)
 
 	var rec map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
 		t.Fatalf("output %q is not one JSON object: %v", buf.String(), err)
 	}
-	for key, want := range map[string]string{"level": "INFO", "msg": "certificate written", "name": "app.example.internal"} {
+	for key, want := range map[string]string{"level": "INFO", "msg": "certificate written", "name": "app.example.internal", "in": "2m46s"} {
 		if rec[key] != want {
 			t.Errorf("%s = %v, want %q", key, rec[key], want)
 		}
@@ -89,5 +94,27 @@ func TestNewLogger(t *testing.T) {
 	log.Info("shown")
 	if got := buf.String(); strings.Contains(got, "hidden") || !strings.Contains(got, "shown") {
 		t.Errorf("invalid level should fall back to info, output = %q", got)
+	}
+}
+
+func TestHealthcheck(t *testing.T) {
+	var status atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(status.Load()))
+	}))
+	defer srv.Close()
+	t.Setenv(config.EnvListen, srv.Listener.Addr().String())
+
+	status.Store(http.StatusOK)
+	if err := run([]string{"healthcheck"}, io.Discard); err != nil {
+		t.Errorf("healthy: error = %v", err)
+	}
+	status.Store(http.StatusServiceUnavailable)
+	if err := run([]string{"healthcheck"}, io.Discard); err == nil {
+		t.Error("unhealthy: error = nil")
+	}
+	t.Setenv(config.EnvListen, config.ListenOff)
+	if err := run([]string{"healthcheck"}, io.Discard); err == nil || !strings.Contains(err.Error(), "CERTDOCK_LISTEN is off") {
+		t.Errorf("server off: error = %v", err)
 	}
 }

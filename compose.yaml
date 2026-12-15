@@ -48,6 +48,15 @@ services:
       CERTDOCK_PROJECTS: ${CERTDOCK_PROJECTS:-}
       CERTDOCK_LOG_LEVEL: ${CERTDOCK_LOG_LEVEL:-info}
       CERTDOCK_LOG_FORMAT: ${CERTDOCK_LOG_FORMAT:-json}
+      # /healthz and /metrics. The port is not published: to scrape it, attach
+      # Prometheus to the default network of this stack.
+      CERTDOCK_LISTEN: ":9310"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/certdock", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     read_only: true
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]

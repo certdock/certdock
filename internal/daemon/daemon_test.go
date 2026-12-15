@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/docker"
 	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/llewis1234/certdock/internal/metrics"
 	"github.com/llewis1234/certdock/internal/renew"
 )
 
@@ -252,37 +254,42 @@ func TestHandleErrors(t *testing.T) {
 		wantWrites int
 		wantReload int
 		wantStart  bool
+		wantFailed string
 	}{
 		{
 			name:  "check fails",
 			store: &fakeStore{checkErr: errors.New("permission denied")}, issuer: &fakeIssuer{}, reloader: &fakeReloader{},
-			action: docker.ActionSync, wantLog: "cannot check certificate files",
+			action: docker.ActionSync, wantLog: "cannot check certificate files", wantFailed: "issue",
 		},
 		{
 			name:  "issue fails",
 			store: &fakeStore{status: missing}, issuer: &fakeIssuer{err: errors.New("dns name not allowed")}, reloader: &fakeReloader{},
-			action: docker.ActionSync, wantLog: "cannot issue certificate",
+			action: docker.ActionSync, wantLog: "cannot issue certificate", wantFailed: "issue",
 		},
 		{
 			name:  "write fails",
 			store: &fakeStore{status: missing, writeErr: errors.New("disk full")}, issuer: &fakeIssuer{}, reloader: &fakeReloader{},
-			action: docker.ActionSync, wantLog: "cannot write certificate files", wantWrites: 1,
+			action: docker.ActionSync, wantLog: "cannot write certificate files", wantWrites: 1, wantFailed: "issue",
 		},
 		{
 			name:  "restart fails",
 			store: &fakeStore{status: missing}, issuer: &fakeIssuer{}, reloader: &fakeReloader{err: errors.New("no such container")},
-			action: docker.ActionStart, wantLog: "restart failed", wantWrites: 1, wantReload: 1, wantStart: true,
+			action: docker.ActionStart, wantLog: "restart failed", wantWrites: 1, wantReload: 1, wantStart: true, wantFailed: "reload",
 		},
 		{
 			name:  "reload fails",
 			store: &fakeStore{status: invalid}, issuer: &fakeIssuer{}, reloader: &fakeReloader{err: errors.New("exit code 1")},
-			action: docker.ActionSync, wantLog: "reload failed", wantWrites: 1, wantReload: 1, wantStart: true,
+			action: docker.ActionSync, wantLog: "reload failed", wantWrites: 1, wantReload: 1, wantStart: true, wantFailed: "reload",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d, logs := newTest(tt.store, tt.issuer, tt.reloader)
+			d.Metrics = metrics.New()
 			d.Handle(context.Background(), docker.Event{Action: tt.action, ID: "c1", Time: t0, Labels: testLabels(nil)})
+			if want := `certdock_failures_total{operation="` + tt.wantFailed + `"} 1`; !strings.Contains(scrape(d.Metrics), want) {
+				t.Errorf("metrics do not contain %q", want)
+			}
 			if !strings.Contains(logs.String(), tt.wantLog) || !strings.Contains(logs.String(), "level=ERROR") {
 				t.Errorf("logs do not contain an error %q:\n%s", tt.wantLog, logs)
 			}
@@ -530,4 +537,33 @@ func TestDispatchDropsQueuedEventsOnCancel(t *testing.T) {
 			t.Errorf("handled %q, want %q (start dropped)", got, want)
 		}
 	})
+}
+
+// scrape returns the metrics as Prometheus reads them.
+func scrape(m *metrics.Metrics) string {
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	return rec.Body.String()
+}
+
+func TestExpiryMetric(t *testing.T) {
+	const series = "certdock_certificate_expiration_timestamp_seconds{"
+	valid := certs.Status{State: certs.StateValid, NotBefore: t0, NotAfter: t0.Add(time.Hour)}
+	for name, status := range map[string]certs.Status{"valid": valid, "issued": missing} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := newTest(&fakeStore{status: status}, &fakeIssuer{}, &fakeReloader{})
+			d.Metrics = metrics.New()
+
+			// Without renewal, the expiry matters most.
+			l := testLabels(map[string]string{labels.KeyRenew: "false"})
+			d.Handle(t.Context(), docker.Event{Action: docker.ActionCreate, ID: "c1", Labels: l})
+			if got := scrape(d.Metrics); !strings.Contains(got, series) {
+				t.Error("expiry is not reported")
+			}
+			d.Handle(t.Context(), docker.Event{Action: docker.ActionDestroy, ID: "c1"})
+			if got := scrape(d.Metrics); strings.Contains(got, series) {
+				t.Error("expiry is still reported after destroy")
+			}
+		})
+	}
 }
