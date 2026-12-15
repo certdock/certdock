@@ -18,7 +18,7 @@ const (
 	EnvCAURL        = "CERTDOCK_CA_URL"
 	EnvRoot         = "CERTDOCK_ROOT"
 	EnvProvisioner  = "CERTDOCK_PROVISIONER"
-	EnvPasswordFile = "CERTDOCK_PASSWORD_FILE"
+	EnvPasswordFile = "CERTDOCK_PASSWORD_FILE" //nolint:gosec // the name of a variable, not a password
 	EnvCertDir      = "CERTDOCK_CERT_DIR"
 	EnvProjects     = "CERTDOCK_PROJECTS"
 	EnvLogLevel     = "CERTDOCK_LOG_LEVEL"

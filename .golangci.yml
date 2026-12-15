@@ -1,0 +1,58 @@
+version: "2"
+
+linters:
+  # In addition to the standard set: errcheck, govet, ineffassign,
+  # staticcheck and unused.
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - nolintlint
+    - revive
+    - unconvert
+  settings:
+    gosec:
+      excludes:
+        - G104 # unchecked errors; errcheck covers them
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    staticcheck:
+      checks:
+        - all
+        # Comment and naming style; revive covers the useful part.
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        # De Morgan's law: "not one of these" is easier to read as it is.
+        - -QF1001
+  exclusions:
+    presets:
+      # Unchecked errors of Close, os.Remove and fmt.Fprint.
+      - std-error-handling
+      # Reading a file whose path is a variable (G304).
+      - common-false-positives
+    rules:
+      - path: _test\.go
+        linters: [errcheck, gosec, noctx]
+      - path: _test\.go
+        linters: [revive]
+        text: unused-parameter
+
+formatters:
+  enable:
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/llewis1234/certdock
+
+issues:
+  # Show every finding, not only the first few of each kind.
+  max-issues-per-linter: 0
+  max-same-issues: 0

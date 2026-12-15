@@ -134,7 +134,7 @@ func prepareDir(dir string, owner *labels.Owner) error {
 		return fmt.Errorf("create folder: %w", err)
 	}
 	// MkdirAll does not change a folder that already exists.
-	if err := os.Chmod(dir, dirMode); err != nil {
+	if err := os.Chmod(dir, dirMode); err != nil { //nolint:gosec // a folder needs the execute bit
 		return fmt.Errorf("set folder mode: %w", err)
 	}
 	if owner != nil {

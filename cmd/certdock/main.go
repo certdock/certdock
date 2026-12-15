@@ -136,7 +136,7 @@ func runDaemon(args []string) error {
 	// Open the port before starting, so that a port in use is an error.
 	var listener net.Listener
 	if cfg.Listen != config.ListenOff {
-		listener, err = net.Listen("tcp", cfg.Listen)
+		listener, err = new(net.ListenConfig).Listen(ctx, "tcp", cfg.Listen)
 		if err != nil {
 			return fmt.Errorf("%s: %w", config.EnvListen, err)
 		}

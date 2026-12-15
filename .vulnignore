@@ -1,0 +1,10 @@
+# Known vulnerabilities that are accepted for now. See scripts/vulncheck.sh.
+#
+# go-jose v3 has no fixed release, and the step-ca SDK does not build with
+# v4 yet. The effect is a crash or high CPU use. The data that triggers it
+# comes only from the configured CA, over a verified TLS connection, or from
+# certdock itself.
+GO-2026-6810
+GO-2026-6811
+GO-2026-6812
+GO-2026-6813

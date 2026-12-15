@@ -13,3 +13,6 @@ coverage.out
 
 # Deployment secrets (CA root, provisioner password)
 /secrets/
+
+# macOS
+.DS_Store
