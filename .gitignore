@@ -10,3 +10,6 @@ coverage.out
 
 # Local working notes
 /CLAUDE.md
+
+# Deployment secrets (CA root, provisioner password)
+/secrets/

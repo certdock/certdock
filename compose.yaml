@@ -1,0 +1,61 @@
+# certdock and a Docker socket proxy.
+#
+# certdock never opens the Docker socket. It talks to socket-proxy, which
+# allows only ping, events, container list, restart and kill.
+#
+# Before the first start:
+#   1. Put the CA root certificate in secrets/root_ca.pem and the provisioner
+#      password in secrets/certdock_password (chmod 600 both).
+#   2. Set DOCKER_GID to the group of the Docker socket:
+#        export DOCKER_GID=$(getent group docker | cut -d: -f3)
+#   3. Set CERTDOCK_CA_URL, for example https://ca.example.internal:9443.
+#
+# Managed services mount ${CERT_DIR}/<step.name> at /var/run/autocert.step.sm.
+# See examples/compose.yaml.
+
+services:
+  socket-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    restart: unless-stopped
+    user: "65534:${DOCKER_GID:?set DOCKER_GID to the group id of the Docker socket}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=certdock
+      - -allowHEAD=/_ping
+      - -allowGET=/_ping
+      - -allowGET=/v1\.[0-9]+/(events|containers/json)
+      - -allowPOST=/v1\.[0-9]+/containers/[0-9a-f]{64}/(restart|kill)
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [docker-api]
+
+  certdock:
+    image: certdock:dev
+    build: .
+    restart: unless-stopped
+    depends_on: [socket-proxy]
+    command: ["run"]
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      CERTDOCK_CA_URL: ${CERTDOCK_CA_URL:?set CERTDOCK_CA_URL to the step-ca URL}
+      CERTDOCK_ROOT: /run/secrets/root_ca.pem
+      CERTDOCK_PROVISIONER: ${CERTDOCK_PROVISIONER:-certdock}
+      CERTDOCK_PASSWORD_FILE: /run/secrets/certdock_password
+      CERTDOCK_CERT_DIR: /certs
+      CERTDOCK_PROJECTS: ${CERTDOCK_PROJECTS:-}
+      CERTDOCK_LOG_LEVEL: ${CERTDOCK_LOG_LEVEL:-info}
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${CERT_DIR:-/srv/certdock/certs}:/certs
+      - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
+    networks: [docker-api, default]
+
+networks:
+  docker-api:
+    internal: true
