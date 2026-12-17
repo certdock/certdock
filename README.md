@@ -30,8 +30,7 @@ uses the same file names and paths:
   restart and signal containers, and nothing else.
 
 > [!NOTE]
-> certdock is new, and there is no published image yet. The quickstart builds
-> it from source. certdock is not affiliated with Smallstep.
+> certdock is new. It is not affiliated with Smallstep.
 
 ## Quickstart
 
@@ -75,9 +74,14 @@ DOCKER_GID=$(getent group docker | cut -d: -f3)
 CERTDOCK_CA_URL=https://ca.example.internal:9443
 END
 
-docker compose up -d --build
+docker compose up -d
 docker compose logs certdock   # must show "certdock started"
 ```
+
+`compose.yaml` uses a fixed version of the image
+`ghcr.io/llewis1234/certdock`, for amd64 and arm64. To update, change the
+version there, or set `CERTDOCK_IMAGE` in `.env`, and run `docker compose up -d`
+again. `docker compose run --rm certdock version` shows the version.
 
 **3. Start a service.** The example is nginx, which accepts only clients with
 a certificate from your CA.
@@ -350,6 +354,15 @@ You need Go and Docker. The Makefile installs the other tools into
 make         # lint, test and build
 make help    # all targets
 ```
+
+To run your own build, build the image and point Compose at it:
+
+```sh
+make image
+CERTDOCK_IMAGE=certdock:dev docker compose up -d
+```
+
+Pushing a tag such as `v1.2.3` publishes the image after all checks pass.
 
 ## License
 

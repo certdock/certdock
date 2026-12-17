@@ -10,6 +10,7 @@ make build    # bin/certdock
 make test     # all tests, with the race detector
 make lint     # golangci-lint and govulncheck
 make fmt      # format the code and sort the imports
+make image    # container image certdock:dev
 ```
 
 Run `make fmt lint test` before you finish a change. The tools are installed
@@ -70,3 +71,7 @@ Code:
 - A new setting or label also needs a test and an entry in the README.
 - Add an entry to `.vulnignore` only with a reason, and only if there is no
   fixed version.
+
+Releases: a `v*` tag runs CI and then publishes the image to
+`ghcr.io/llewis1234/certdock`. Do not create or push tags; the maintainer
+does. After a release, update the image version in `compose.yaml`.

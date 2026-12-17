@@ -11,8 +11,11 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 ARG TARGETOS TARGETARCH
+# The release version, for example v1.2.3. Empty for a development build.
+ARG VERSION
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w" -o /out/certdock ./cmd/certdock
+    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
+    -o /out/certdock ./cmd/certdock
 
 # Final stage: no shell and no package manager. It runs as root (UID 0)
 # because certdock sets the owner of certificate files (step.owner). The

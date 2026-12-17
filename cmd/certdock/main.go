@@ -60,6 +60,9 @@ func run(args []string, out io.Writer) error {
 		return watch(args[1:], out)
 	case "healthcheck":
 		return healthcheck(args[1:])
+	case "version":
+		fmt.Fprintln(out, buildVersion())
+		return nil
 	case "help", "-h", "--help":
 		usage(out)
 		return nil
@@ -82,6 +85,7 @@ Commands:
   healthcheck
           Exit with 0 if the daemon on this host is connected to Docker,
           and with 1 if not. For container health checks.
+  version Print the version of certdock.
 
 Run "certdock <command> -h" for the options of a command.
 
@@ -142,7 +146,7 @@ func runDaemon(args []string) error {
 		}
 	}
 
-	log.Info("certdock started",
+	log.Info("certdock started", "version", buildVersion(),
 		"ca", cfg.CAURL, "provisioner", cfg.Provisioner, "cert_dir", cfg.CertDir,
 		"docker", cli.DaemonHost(), "projects", cfg.Projects, "allow_exec", cfg.AllowExec, "listen", cfg.Listen)
 	if cfg.AllowExec {
