@@ -51,6 +51,7 @@ type Renewer interface {
 // compile if one of them changes.
 var (
 	_ Issuer   = (*certs.Issuer)(nil)
+	_ Issuer   = (*certs.ACMEIssuer)(nil)
 	_ Store    = certs.Store{}
 	_ Reloader = (*docker.Reloader)(nil)
 	_ Renewer  = (*renew.Manager)(nil)

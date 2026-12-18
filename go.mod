@@ -7,6 +7,7 @@ require (
 	github.com/moby/moby/client v0.6.4
 	github.com/prometheus/client_golang v1.25.0
 	github.com/smallstep/certificates v0.31.0
+	golang.org/x/crypto v0.61.0
 )
 
 require (
@@ -102,7 +103,6 @@ require (
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.step.sm/crypto v0.95.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
