@@ -35,7 +35,7 @@ services:
   certdock:
     # To run an image built from source: make image, then set
     # CERTDOCK_IMAGE=certdock:dev.
-    image: ${CERTDOCK_IMAGE:-ghcr.io/llewis1234/certdock:0.1.0}
+    image: ${CERTDOCK_IMAGE:-ghcr.io/llewis1234/certdock:0.1.1}
     restart: unless-stopped
     depends_on: [socket-proxy]
     command: ["run"]
