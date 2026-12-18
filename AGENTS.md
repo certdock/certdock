@@ -74,6 +74,8 @@ Code:
 - Pin images in the Dockerfile by tag and digest, and GitHub Actions by commit
   SHA with the version in a comment. Dependabot keeps them up to date.
 
-Releases: a `v*` tag runs CI and then publishes the image to
-`ghcr.io/llewis1234/certdock`. Do not create or push tags; the maintainer
+Releases: a `v*` tag runs CI, then publishes and signs the image
+`ghcr.io/llewis1234/certdock` and creates a GitHub release with notes from
+`scripts/release-notes.sh` (one line per commit subject, so write subjects
+that make sense in a changelog). Do not create or push tags; the maintainer
 does. After a release, update the image version in `compose.yaml`.
