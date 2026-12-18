@@ -179,8 +179,22 @@ func (i *ACMEIssuer) authorize(ctx context.Context, url string) error {
 	remove := i.challenges.add(chal.Token, keyAuth)
 	defer remove()
 
-	if _, err := i.client.Accept(ctx, chal); err != nil {
+	c, err := i.client.Accept(ctx, chal)
+	if err != nil {
 		return fmt.Errorf("accept http-01 challenge for %s: %w", z.Identifier.Value, err)
+	}
+	// step-ca checks the challenge while it answers. If it cannot fetch the
+	// response (no DNS record, nothing on port 80, a proxy error), it records
+	// the error but leaves the challenge pending, so waiting would only end
+	// at the deadline. Report the CA's reason instead.
+	if c.Status != acme.StatusValid && c.Error != nil {
+		reason := c.Error.Error()
+		var ae *acme.Error
+		if errors.As(c.Error, &ae) && ae.Detail != "" {
+			reason = ae.Detail
+		}
+		return fmt.Errorf("http-01 challenge for %s: the CA could not check %s%s on port 80 of that name: %s",
+			z.Identifier.Value, ChallengePath, chal.Token, reason)
 	}
 	if _, err := i.client.WaitAuthorization(ctx, z.URI); err != nil {
 		return fmt.Errorf("http-01 challenge for %s: %w", z.Identifier.Value, err)

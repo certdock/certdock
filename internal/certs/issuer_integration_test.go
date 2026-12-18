@@ -20,6 +20,9 @@ func TestIntegrationIssueRenew(t *testing.T) {
 	if os.Getenv("CERTDOCK_INTEGRATION") != "1" {
 		t.Skip("set CERTDOCK_INTEGRATION=1 to run")
 	}
+	if os.Getenv("CERTDOCK_PROVISIONER") == "" {
+		t.Skip("set CERTDOCK_PROVISIONER to run against a JWK provisioner")
+	}
 	env := func(k string) string {
 		v := os.Getenv(k)
 		if v == "" {

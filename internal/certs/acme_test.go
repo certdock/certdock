@@ -41,6 +41,7 @@ type fakeACME struct {
 	reject        bool // refuse the order (like a CA policy)
 	wrongResponse bool // the CA sees another key authorization
 	preValid      bool // identifiers were proved for an earlier order
+	unreachable   bool // like step-ca when it cannot connect: pending, with an error
 
 	mu          sync.Mutex
 	registered  bool // the account exists (looked up or created)
@@ -230,6 +231,8 @@ func (f *fakeACME) authz(n int) map[string]any {
 	}
 	status := "pending"
 	switch {
+	case f.unreachable:
+		chal["error"] = map[string]string{"type": "urn:ietf:params:acme:error:connection", "detail": "connection refused"}
 	case f.authzValid[n]:
 		status, chal["status"] = "valid", "valid"
 	case f.authzError[n] != "":
@@ -246,6 +249,9 @@ func (f *fakeACME) authz(n int) map[string]any {
 // validate fetches the challenge response from certdock's handler, as
 // step-ca does over HTTP.
 func (f *fakeACME) validate(n int) {
+	if f.unreachable {
+		return
+	}
 	token := fmt.Sprintf("token-%d", n)
 	rec := httptest.NewRecorder()
 	f.challenges.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ChallengePath+token, nil))
@@ -428,6 +434,8 @@ func TestACMEIssueErrors(t *testing.T) {
 		{"rejected by policy", func(f *fakeACME) { f.reject = true }, "not allowed by policy"},
 		{"no http-01", func(f *fakeACME) { f.onlyDNS01 = true }, "the CA offers no http-01 challenge for app.example.internal"},
 		{"wrong response", func(f *fakeACME) { f.wrongResponse = true }, "http-01 challenge for app.example.internal"},
+		{"CA cannot connect", func(f *fakeACME) { f.unreachable = true },
+			"http-01 challenge for app.example.internal: the CA could not check /.well-known/acme-challenge/token-0 on port 80 of that name: connection refused"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -438,7 +446,11 @@ func TestACMEIssueErrors(t *testing.T) {
 			}
 			tt.setup(f)
 			ctx := testContext(t)
+			start := time.Now()
 			_, err = i.Issue(ctx, "app.example.internal", []string{"app.example.internal"}, 0)
+			if time.Since(start) > 5*time.Second {
+				t.Errorf("Issue() took %v, want an early error", time.Since(start))
+			}
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("Issue() error = %v, want %q", err, tt.want)
 			}
