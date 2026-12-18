@@ -277,6 +277,26 @@ until these expire.
   rights of one user. Mount `$XDG_RUNTIME_DIR/docker.sock` into the proxy
   instead of `/var/run/docker.sock`.
 
+### Verify the image
+
+Release images are signed with [cosign](https://docs.sigstore.dev/) in the
+GitHub Actions workflow that builds them, with no long-lived key. To check
+that an image was built by this repository's workflow from a release tag:
+
+```sh
+cosign verify ghcr.io/llewis1234/certdock:0.1.1 \
+  --certificate-identity-regexp '^https://github\.com/llewis1234/certdock/\.github/workflows/ci\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Releases before 0.1.1 are not signed. Each image also has an SBOM (the list
+of the packages in it) and build provenance:
+
+```sh
+docker buildx imagetools inspect ghcr.io/llewis1234/certdock:0.1.1 \
+  --format '{{ json .SBOM }}'
+```
+
 ### Limit the names
 
 The provisioner password lets certdock get a certificate for any name that
