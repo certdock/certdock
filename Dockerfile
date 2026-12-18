@@ -2,7 +2,10 @@
 # platform of the builder, and Go compiles for the target platform. Only
 # BuildKit sets BUILDPLATFORM, TARGETOS and TARGETARCH. Without them, the
 # image is for the platform of the builder.
-FROM --platform=${BUILDPLATFORM:-linux} golang:1.27.5 AS build
+#
+# Both base images are pinned by digest, so that a build is repeatable.
+# Dependabot updates the digests.
+FROM --platform=${BUILDPLATFORM:-linux} golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -20,7 +23,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 # Final stage: no shell and no package manager. It runs as root (UID 0)
 # because certdock sets the owner of certificate files (step.owner). The
 # compose file drops every capability except CHOWN, DAC_OVERRIDE and FOWNER.
-FROM gcr.io/distroless/static-debian12
+FROM gcr.io/distroless/static-debian12:latest@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
 
 LABEL org.opencontainers.image.title="certdock" \
       org.opencontainers.image.description="Certificates from step-ca for labeled Docker containers" \

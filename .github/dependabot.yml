@@ -1,0 +1,52 @@
+# Weekly version updates. Each ecosystem gets one pull request with all its
+# updates. A new version is proposed only after it is 7 days old, so that a
+# bad or compromised release is more likely to be found first. Security
+# updates are not delayed.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      go-modules:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images in the Dockerfile.
+  - package-ecosystem: docker
+    directories: ["/"]
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns: ["*"]
+
+  # Images in compose.yaml and examples/compose.yaml. Tags such as
+  # nginx:alpine are not updated.
+  - package-ecosystem: docker-compose
+    directories: ["/", "/examples"]
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      compose:
+        patterns: ["*"]

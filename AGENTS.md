@@ -71,6 +71,8 @@ Code:
 - A new setting or label also needs a test and an entry in the README.
 - Add an entry to `.vulnignore` only with a reason, and only if there is no
   fixed version.
+- Pin images in the Dockerfile by tag and digest, and GitHub Actions by commit
+  SHA with the version in a comment. Dependabot keeps them up to date.
 
 Releases: a `v*` tag runs CI and then publishes the image to
 `ghcr.io/llewis1234/certdock`. Do not create or push tags; the maintainer
