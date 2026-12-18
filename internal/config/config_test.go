@@ -97,8 +97,10 @@ func TestLoadInvalid(t *testing.T) {
 		want   []string
 	}{
 		{"nothing set", nil, []string{
-			"CERTDOCK_CA_URL is required", "CERTDOCK_ROOT is required", "CERTDOCK_PROVISIONER is required",
-			"CERTDOCK_PASSWORD_FILE is required", "CERTDOCK_CERT_DIR is required",
+			"CERTDOCK_CA_URL is required", "CERTDOCK_ROOT is required",
+			"CERTDOCK_PROVISIONER is required (or set CERTDOCK_ACME_DIRECTORY to use ACME)",
+			"CERTDOCK_PASSWORD_FILE is required (or set CERTDOCK_ACME_DIRECTORY to use ACME)",
+			"CERTDOCK_CERT_DIR is required",
 		}},
 		{"http URL", map[string]string{EnvCAURL: "http://ca.example.internal"}, []string{"must be an https:// URL"}},
 		{"URL without host", map[string]string{EnvCAURL: "https://"}, []string{"must be an https:// URL"}},
@@ -128,6 +130,94 @@ func TestLoadInvalid(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func acmeEnv() map[string]string {
+	e := validEnv()
+	delete(e, EnvProvisioner)
+	delete(e, EnvPasswordFile)
+	e[EnvACMEDirectory] = "https://ca.example.internal:9443/acme/acme/directory"
+	return e
+}
+
+func TestLoadACME(t *testing.T) {
+	tests := []struct {
+		name       string
+		change     map[string]string
+		wantListen string
+	}{
+		{"default listener", nil, ":8080"},
+		{"own listener", map[string]string{EnvACMEListen: " 0.0.0.0:8081 "}, "0.0.0.0:8081"},
+		{"metrics off, same port", map[string]string{EnvListen: ListenOff, EnvACMEListen: ":9310"}, ":9310"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := acmeEnv()
+			for k, v := range tt.change {
+				e[k] = v
+			}
+			cfg, err := load(env(e), true)
+			if err != nil {
+				t.Fatalf("load() error = %v", err)
+			}
+			if !cfg.UseACME() || cfg.ACMEDirectory != e[EnvACMEDirectory] || cfg.ACMEListen != tt.wantListen {
+				t.Errorf("load() = %+v, want ACME with listener %q", cfg, tt.wantListen)
+			}
+			if cfg.Provisioner != "" || cfg.PasswordFile != "" {
+				t.Errorf("load() = %+v, want no JWK settings", cfg)
+			}
+		})
+	}
+
+	if cfg, err := load(env(validEnv()), true); err != nil || cfg.UseACME() || cfg.ACMEListen != "" {
+		t.Errorf("JWK: load() = %+v, %v, want no ACME settings", cfg, err)
+	}
+}
+
+func TestLoadACMEInvalid(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+		want []string
+	}{
+		{"ACME and provisioner", map[string]string{EnvProvisioner: "certdock"},
+			[]string{"CERTDOCK_PROVISIONER and CERTDOCK_ACME_DIRECTORY cannot both be set"}},
+		{"ACME and password", map[string]string{EnvPasswordFile: "/run/secrets/p"},
+			[]string{"CERTDOCK_PASSWORD_FILE and CERTDOCK_ACME_DIRECTORY cannot both be set"}},
+		{"http directory", map[string]string{EnvACMEDirectory: "http://ca.example.internal/acme/acme/directory"},
+			[]string{"CERTDOCK_ACME_DIRECTORY must be an https:// URL"}},
+		{"listener without port", map[string]string{EnvACMEListen: "0.0.0.0"},
+			[]string{`CERTDOCK_ACME_LISTEN must be host:port or :port, got "0.0.0.0"`}},
+		{"listener off", map[string]string{EnvACMEListen: "off"},
+			[]string{"CERTDOCK_ACME_LISTEN must be host:port or :port"}},
+		{"same port as metrics", map[string]string{EnvACMEListen: "127.0.0.1:9310"},
+			[]string{"CERTDOCK_ACME_LISTEN and CERTDOCK_LISTEN must use different ports, both use 9310"}},
+		{"CA settings still needed", map[string]string{EnvCAURL: "", EnvRoot: ""},
+			[]string{"CERTDOCK_CA_URL is required", "CERTDOCK_ROOT is required"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := acmeEnv()
+			for k, v := range tt.env {
+				e[k] = v
+			}
+			_, err := load(env(e), true)
+			if err == nil {
+				t.Fatal("load() error = nil, want an error")
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("load() error = %q, want it to contain %q", err, w)
+				}
+			}
+		})
+	}
+
+	// A listener without ACME is a mistake, also for commands without a CA.
+	_, err := load(env(map[string]string{EnvACMEListen: ":8080"}), false)
+	if err == nil || !strings.Contains(err.Error(), "CERTDOCK_ACME_LISTEN needs CERTDOCK_ACME_DIRECTORY") {
+		t.Errorf("load() error = %v, want the listener error", err)
 	}
 }
 

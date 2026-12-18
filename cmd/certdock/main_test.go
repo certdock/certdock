@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,5 +117,17 @@ func TestHealthcheck(t *testing.T) {
 	t.Setenv(config.EnvListen, config.ListenOff)
 	if err := run([]string{"healthcheck"}, io.Discard); err == nil || !strings.Contains(err.Error(), "CERTDOCK_LISTEN is off") {
 		t.Errorf("server off: error = %v", err)
+	}
+}
+
+func TestACMENotAvailable(t *testing.T) {
+	t.Setenv(config.EnvCAURL, "https://ca.example.internal:9443")
+	t.Setenv(config.EnvRoot, "/run/secrets/root_ca.pem")
+	t.Setenv(config.EnvCertDir, t.TempDir())
+	t.Setenv(config.EnvACMEDirectory, "https://ca.example.internal:9443/acme/acme/directory")
+	for _, args := range [][]string{{"run"}, {"issue", "--name", "a.example.internal"}} {
+		if err := run(args, io.Discard); !errors.Is(err, errACMENotAvailable) {
+			t.Errorf("run(%q) error = %v, want %v", args, err, errACMENotAvailable)
+		}
 	}
 }

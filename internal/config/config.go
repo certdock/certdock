@@ -25,12 +25,18 @@ const (
 	EnvLogFormat    = "CERTDOCK_LOG_FORMAT"
 	EnvAllowExec    = "CERTDOCK_ALLOW_EXEC"
 	EnvListen       = "CERTDOCK_LISTEN"
+
+	EnvACMEDirectory = "CERTDOCK_ACME_DIRECTORY"
+	EnvACMEListen    = "CERTDOCK_ACME_LISTEN"
 )
 
 // ListenOff is the value of CERTDOCK_LISTEN that turns the HTTP server off.
 const ListenOff = "off"
 
-const defaultListen = ":9310"
+const (
+	defaultListen     = ":9310"
+	defaultACMEListen = ":8080"
+)
 
 var (
 	logLevels  = []string{"debug", "info", "warn", "error"}
@@ -49,6 +55,15 @@ type Config struct {
 	LogFormat    string   // json or text
 	AllowExec    bool     // allow step.reload=exec:; off by default
 	Listen       string   // host:port of the health check and metrics, or ListenOff
+
+	ACMEDirectory string // ACME directory URL; if set, certdock uses ACME, not JWK
+	ACMEListen    string // host:port of the http-01 challenge server (ACME only)
+}
+
+// UseACME reports whether certificates are issued with ACME. Otherwise they
+// are issued with the JWK provisioner.
+func (c Config) UseACME() bool {
+	return c.ACMEDirectory != ""
 }
 
 // Load reads the configuration from the environment. It returns one error
@@ -76,6 +91,9 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		LogLevel:     strings.ToLower(strings.TrimSpace(getenv(EnvLogLevel))),
 		LogFormat:    strings.ToLower(strings.TrimSpace(getenv(EnvLogFormat))),
 		Listen:       strings.TrimSpace(getenv(EnvListen)),
+
+		ACMEDirectory: strings.TrimSpace(getenv(EnvACMEDirectory)),
+		ACMEListen:    strings.TrimSpace(getenv(EnvACMEListen)),
 	}
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
@@ -86,25 +104,45 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 	if cfg.Listen == "" {
 		cfg.Listen = defaultListen
 	}
+	if cfg.UseACME() && cfg.ACMEListen == "" {
+		cfg.ACMEListen = defaultACMEListen
+	}
 
 	var errs []error
-	required := []struct{ name, value string }{
-		{EnvCAURL, cfg.CAURL},
-		{EnvRoot, cfg.Root},
-		{EnvProvisioner, cfg.Provisioner},
-		{EnvPasswordFile, cfg.PasswordFile},
-		{EnvCertDir, cfg.CertDir},
-	}
-	for _, r := range required {
-		if requireCA && r.value == "" {
-			errs = append(errs, fmt.Errorf("%s is required", r.name))
+	if requireCA {
+		// The CA URL and the root are also needed with ACME: renewals use
+		// the CA's /renew endpoint.
+		for _, r := range []struct{ name, value string }{
+			{EnvCAURL, cfg.CAURL},
+			{EnvRoot, cfg.Root},
+			{EnvCertDir, cfg.CertDir},
+		} {
+			if r.value == "" {
+				errs = append(errs, fmt.Errorf("%s is required", r.name))
+			}
 		}
 	}
+	for _, jwk := range []struct{ name, value string }{
+		{EnvProvisioner, cfg.Provisioner},
+		{EnvPasswordFile, cfg.PasswordFile},
+	} {
+		switch {
+		case cfg.UseACME() && jwk.value != "":
+			errs = append(errs, fmt.Errorf("%s and %s cannot both be set: use ACME or the JWK provisioner", jwk.name, EnvACMEDirectory))
+		case requireCA && !cfg.UseACME() && jwk.value == "":
+			errs = append(errs, fmt.Errorf("%s is required (or set %s to use ACME)", jwk.name, EnvACMEDirectory))
+		}
+	}
+	if !cfg.UseACME() && cfg.ACMEListen != "" {
+		errs = append(errs, fmt.Errorf("%s needs %s", EnvACMEListen, EnvACMEDirectory))
+	}
 
-	if cfg.CAURL != "" {
-		u, err := url.Parse(cfg.CAURL)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			errs = append(errs, fmt.Errorf("%s must be an https:// URL, got %q", EnvCAURL, cfg.CAURL))
+	for _, u := range []struct{ name, value string }{
+		{EnvCAURL, cfg.CAURL},
+		{EnvACMEDirectory, cfg.ACMEDirectory},
+	} {
+		if u.value != "" && !isHTTPS(u.value) {
+			errs = append(errs, fmt.Errorf("%s must be an https:// URL, got %q", u.name, u.value))
 		}
 	}
 	if raw := strings.TrimSpace(getenv(EnvAllowExec)); raw != "" {
@@ -114,10 +152,15 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		}
 		cfg.AllowExec = v
 	}
-	if cfg.Listen != ListenOff {
-		_, port, err := net.SplitHostPort(cfg.Listen)
-		if n, perr := strconv.ParseUint(port, 10, 16); err != nil || perr != nil || n == 0 {
-			errs = append(errs, fmt.Errorf("%s must be host:port, :port or %s, got %q", EnvListen, ListenOff, cfg.Listen))
+	if cfg.Listen != ListenOff && port(cfg.Listen) == 0 {
+		errs = append(errs, fmt.Errorf("%s must be host:port, :port or %s, got %q", EnvListen, ListenOff, cfg.Listen))
+	}
+	if cfg.ACMEListen != "" {
+		switch p := port(cfg.ACMEListen); {
+		case p == 0:
+			errs = append(errs, fmt.Errorf("%s must be host:port or :port, got %q", EnvACMEListen, cfg.ACMEListen))
+		case cfg.Listen != ListenOff && p == port(cfg.Listen):
+			errs = append(errs, fmt.Errorf("%s and %s must use different ports, both use %d", EnvACMEListen, EnvListen, p))
 		}
 	}
 	if !slices.Contains(logLevels, cfg.LogLevel) {
@@ -145,6 +188,25 @@ func (c Config) Password() ([]byte, error) {
 		return nil, fmt.Errorf("read password: %s is empty", c.PasswordFile)
 	}
 	return data, nil
+}
+
+// isHTTPS reports whether raw is an https:// URL with a host.
+func isHTTPS(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != ""
+}
+
+// port returns the port of a host:port address, or 0 if addr is not one.
+func port(addr string) uint64 {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.ParseUint(p, 10, 16)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // splitList splits a comma-separated list and drops empty items.

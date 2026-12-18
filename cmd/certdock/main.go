@@ -39,6 +39,9 @@ const pingTimeout = 5 * time.Second
 // healthTimeout limits one healthcheck command.
 const healthTimeout = 3 * time.Second
 
+// errACMENotAvailable is returned until ACME issuing is implemented.
+var errACMENotAvailable = errors.New(config.EnvACMEDirectory + " is set, but ACME is not available in this version of certdock yet")
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "certdock:", err)
@@ -115,6 +118,9 @@ func runDaemon(args []string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if cfg.UseACME() {
+		return errACMENotAvailable
 	}
 	log := newLogger(os.Stderr, cfg.LogLevel, cfg.LogFormat)
 	password, err := cfg.Password()
@@ -240,6 +246,9 @@ func issue(args []string, out io.Writer) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if cfg.UseACME() {
+		return errACMENotAvailable
 	}
 	password, err := cfg.Password()
 	if err != nil {
