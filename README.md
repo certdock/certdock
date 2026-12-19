@@ -187,6 +187,33 @@ step ca provisioner remove certdock
 rm secrets/certdock_password
 ```
 
+## Keep the keys in memory
+
+By default the certificates and keys are in `/srv/certdock/certs`, on the
+host disk. To keep them in memory, use a folder on a tmpfs, such as `/run` on
+most Linux systems (`findmnt /run` shows `tmpfs`). Add to `.env`:
+
+```sh
+CERT_DIR=/run/certdock/certs
+```
+
+Use the same folder in the `volumes` of your services, for example
+`/run/certdock/certs/app.example.internal:/var/run/autocert.step.sm:ro`.
+
+The folder is empty after each reboot of the host:
+
+- Docker creates an empty certificate folder for each service when it starts
+  it. An app that needs its certificate fails to start, so give your services
+  a restart policy such as `restart: unless-stopped`.
+- certdock waits for the CA, and with ACME for the reverse proxy, gets a new
+  certificate for each container and restarts it once. With ACME, it also
+  creates a new ACME account.
+- Until then, your services have no certificates. If the CA is on the same
+  host, this takes a few seconds after it starts.
+
+The kernel can move tmpfs memory to swap. If the host has swap, keys can still
+reach the disk, unless the swap is encrypted or turned off (`swapon --show`).
+
 ## Use it with your services
 
 Every managed service needs the two required labels and the volume. Mount the
@@ -297,7 +324,7 @@ Set these in `.env`, next to `compose.yaml`:
 | `CERTDOCK_ACME_DIRECTORY` | | ACME directory URL of step-ca. Only with `compose.acme.yaml`. See [Use ACME](#use-acme). |
 | `CERTDOCK_PROXY_NETWORK` | | Docker network of the reverse proxy that forwards challenges. Only with `compose.acme.yaml`. |
 | `CERTDOCK_PROJECTS` | all | Manage only these Compose projects, separated by commas. |
-| `CERT_DIR` | `/srv/certdock/certs` | Host folder for the certificates. |
+| `CERT_DIR` | `/srv/certdock/certs` | Host folder for the certificates. See [Keep the keys in memory](#keep-the-keys-in-memory). |
 | `SECRETS_DIR` | `./secrets` | Host folder with `root_ca.pem` and, for JWK, `certdock_password`. |
 | `CERTDOCK_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `CERTDOCK_LOG_FORMAT` | `json` | `json` or `text`. |
@@ -337,7 +364,8 @@ when the CA is down; use the alerts for that.
 
 **When the CA is down,** certdock tries again after 30 seconds, then waits
 longer each time, up to 10 minutes. Running services keep their certificates
-until these expire.
+until these expire. When certdock starts, it waits for the CA and tries again
+every 5 seconds.
 
 ## Security
 
@@ -350,9 +378,10 @@ until these expire.
   ACME, only for names that point to this host. They cannot create
   containers, run commands in them, mount host folders through Docker, or read
   environment variables.
-- **Keys are on the host disk.** certdock creates each key on the host, not in
-  the container. Keys never cross the network, but root on the host can read
-  them.
+- **Keys are on the host.** certdock creates each key on the host, not in the
+  container. Keys never cross the network, but root on the host can read
+  them. By default they are on the host disk; you can
+  [keep them in memory](#keep-the-keys-in-memory).
 - **Labels are trusted.** Anyone who can start containers on the host can
   request certificates.
 - **Rootless Docker** is a stronger option: access to its socket gives only the
@@ -443,6 +472,7 @@ services:
 |---|---|
 | `dns name "…" not allowed` | The CA policy does not allow the name. See [Limit the names](#limit-the-names). |
 | `invalid labels, skipping container` | The error lists each problem. |
+| `cannot reach the CA, trying again` | The CA is not running yet, or `CERTDOCK_CA_URL` (or `CERTDOCK_ACME_DIRECTORY`) has a wrong name or port. certdock tries again every 5 seconds. |
 | `http-01 challenge failed` | The CA could not get the challenge from port 80 of the name. Check the DNS record, the reverse proxy and `CERTDOCK_PROXY_NETWORK`. The error includes the CA's reason. |
 | The log does not mention the container | `step.enable` is not `"true"`, or `CERTDOCK_PROJECTS` excludes its project. |
 | `cannot reach Docker` | Usually `DOCKER_GID` is wrong. Compare it with `stat -c %g /var/run/docker.sock`, and see `docker compose logs socket-proxy`. |
