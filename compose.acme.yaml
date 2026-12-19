@@ -1,0 +1,23 @@
+# Use an ACME provisioner instead of the JWK provisioner and its password.
+#
+# Add to .env:
+#   COMPOSE_FILE=compose.yaml:compose.acme.yaml
+#   CERTDOCK_ACME_DIRECTORY=https://ca.example.internal:9443/acme/acme/directory
+#   CERTDOCK_PROXY_NETWORK=<the Docker network of your reverse proxy>
+#
+# The reverse proxy must forward http://<name>/.well-known/acme-challenge/*
+# on port 80 to certdock:8080. See examples/caddy/Caddyfile.
+
+services:
+  certdock:
+    environment:
+      CERTDOCK_PROVISIONER: ""
+      CERTDOCK_PASSWORD_FILE: ""
+      CERTDOCK_ACME_DIRECTORY: ${CERTDOCK_ACME_DIRECTORY:?set CERTDOCK_ACME_DIRECTORY to the ACME directory URL of step-ca}
+      CERTDOCK_ACME_LISTEN: ":8080"
+    networks: [docker-api, default, proxy]
+
+networks:
+  proxy:
+    name: ${CERTDOCK_PROXY_NETWORK:?set CERTDOCK_PROXY_NETWORK to the Docker network of your reverse proxy}
+    external: true

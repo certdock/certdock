@@ -26,6 +26,8 @@ uses the same file names and paths:
 - One daemon for the whole host. No sidecars and no changes to your images.
 - Short-lived certificates (5 minutes to 24 hours), renewed after about two
   thirds of their lifetime.
+- No password with an ACME provisioner: the CA checks that each name points
+  to this host.
 - No direct access to the Docker socket. A filtering proxy lets certdock list,
   restart and signal containers, and nothing else.
 
@@ -105,8 +107,90 @@ sudo curl --resolve hello.example.internal:8443:127.0.0.1 \
 Hello, client.example.internal!
 ```
 
-Before you use certdock for real services, [limit the names](#limit-the-names)
-it can get certificates for.
+Before you use certdock for real services, [switch to ACME](#use-acme) and
+[limit the names](#limit-the-names) it can get certificates for.
+
+## Use ACME
+
+With the JWK provisioner of the quickstart, the password in
+`secrets/certdock_password` gets a certificate for every name that your CA
+allows, including the names of other hosts. With an ACME provisioner there is
+no password. For each new certificate, the CA checks that the name points to
+this host (the http-01 challenge). We recommend ACME.
+
+You need:
+
+- certdock 0.2.0 or later.
+- For each DNS name in `step.name` and `step.sans`, a DNS record that points
+  to this host, as the CA sees it. For an IP address in `step.sans`, the CA
+  connects to that address.
+- A reverse proxy on port 80 of the host, in a container. It forwards
+  `/.well-known/acme-challenge/` to `certdock:8080` over a Docker network that
+  both share. Do not redirect this path to HTTPS.
+
+Renewals still use mutual TLS with the current certificate. certdock needs
+the challenge only for a new certificate: the first one, after a label
+change, or after a certificate has expired.
+
+**1. Add an ACME provisioner to step-ca.**
+
+```sh
+step ca provisioner add acme --type ACME --x509-default-dur 24h
+```
+
+Its directory URL ends with the provisioner name:
+`https://ca.example.internal:9443/acme/acme/directory`.
+
+**2. Forward the challenge path.** For Caddy, add the site block from
+[`examples/caddy/Caddyfile`](examples/caddy/Caddyfile), with your domain:
+
+```
+http://*.example.internal {
+	handle /.well-known/acme-challenge/* {
+		reverse_proxy certdock:8080
+	}
+	handle {
+		respond 404
+	}
+}
+```
+
+**3. Switch certdock.** Add these lines to `.env`. `CERTDOCK_PROXY_NETWORK`
+is the Docker network of the reverse proxy (see `docker network ls`):
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.acme.yaml
+CERTDOCK_ACME_DIRECTORY=https://ca.example.internal:9443/acme/acme/directory
+CERTDOCK_PROXY_NETWORK=proxy
+```
+
+```sh
+docker compose up -d
+docker compose logs certdock   # must show "certdock started" with acme_directory
+```
+
+Test it with a certificate that no container uses:
+
+```sh
+docker compose run --rm certdock issue --name acme-test.example.internal --duration 5m
+```
+
+**4. Replace the old certificates, then remove the password.** step-ca renews
+a certificate only while the provisioner that issued it exists. To get new
+certificates through ACME, delete each `site.crt` and restart certdock. Each
+container restarts once.
+
+```sh
+sudo sh -c 'rm /srv/certdock/certs/*/site.crt'
+docker compose restart certdock
+```
+
+Then remove the JWK provisioner and its password:
+
+```sh
+step ca provisioner remove certdock
+rm secrets/certdock_password
+```
 
 ## Use it with your services
 
@@ -215,9 +299,11 @@ Set these in `.env`, next to `compose.yaml`:
 | `DOCKER_GID` | | Group ID of the Docker socket. Required. |
 | `CERTDOCK_CA_URL` | | URL of step-ca. Required. |
 | `CERTDOCK_PROVISIONER` | `certdock` | Name of the JWK provisioner. |
+| `CERTDOCK_ACME_DIRECTORY` | | ACME directory URL of step-ca. Only with `compose.acme.yaml`. See [Use ACME](#use-acme). |
+| `CERTDOCK_PROXY_NETWORK` | | Docker network of the reverse proxy that forwards challenges. Only with `compose.acme.yaml`. |
 | `CERTDOCK_PROJECTS` | all | Manage only these Compose projects, separated by commas. |
 | `CERT_DIR` | `/srv/certdock/certs` | Host folder for the certificates. |
-| `SECRETS_DIR` | `./secrets` | Host folder with `root_ca.pem` and `certdock_password`. |
+| `SECRETS_DIR` | `./secrets` | Host folder with `root_ca.pem` and, for JWK, `certdock_password`. |
 | `CERTDOCK_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `CERTDOCK_LOG_FORMAT` | `json` | `json` or `text`. |
 
@@ -264,8 +350,9 @@ until these expire.
   allows only ping, events, the container list, restart and kill.
 - **If certdock is compromised,** an attacker can restart or stop every
   container on the host, and read container names, images and labels. They can
-  read and replace the certificates and keys in the certificate folder, and
-  get certificates for every name that your CA allows. They cannot create
+  read and replace the certificates and keys in the certificate folder. With
+  JWK, they can get certificates for every name that your CA allows. With
+  ACME, only for names that point to this host. They cannot create
   containers, run commands in them, mount host folders through Docker, or read
   environment variables.
 - **Keys are on the host disk.** certdock creates each key on the host, not in
@@ -299,8 +386,9 @@ docker buildx imagetools inspect ghcr.io/llewis1234/certdock:0.1.1 \
 
 ### Limit the names
 
-The provisioner password lets certdock get a certificate for any name that
-your CA allows. By default, step-ca allows all names. Limit them with a policy:
+The JWK provisioner password lets certdock get a certificate for any name
+that your CA allows. With ACME, the CA also checks that each name points to
+this host. By default, step-ca allows all names. Limit them with a policy:
 
 ```sh
 step ca policy authority x509 allow dns step
@@ -345,7 +433,7 @@ services:
 ## Limitations
 
 - One Docker host and one step-ca. No Docker Swarm.
-- Only JWK provisioners. ACME is not supported yet.
+- Only JWK and ACME provisioners. ACME uses only the http-01 challenge.
 - `step.duration` cannot be longer than 24 hours, even if your CA allows it.
 - If you remove `step.duration`, the current certificate keeps its old
   lifetime. To get a new one, delete the files in its folder, but not the
@@ -360,6 +448,7 @@ services:
 |---|---|
 | `dns name "…" not allowed` | The CA policy does not allow the name. See [Limit the names](#limit-the-names). |
 | `invalid labels, skipping container` | The error lists each problem. |
+| `http-01 challenge failed` | The CA could not get the challenge from port 80 of the name. Check the DNS record, the reverse proxy and `CERTDOCK_PROXY_NETWORK`. The error includes the CA's reason. |
 | The log does not mention the container | `step.enable` is not `"true"`, or `CERTDOCK_PROJECTS` excludes its project. |
 | `cannot reach Docker` | Usually `DOCKER_GID` is wrong. Compare it with `stat -c %g /var/run/docker.sock`, and see `docker compose logs socket-proxy`. |
 | The app cannot read the key | It does not run as root. Set `step.owner`. |

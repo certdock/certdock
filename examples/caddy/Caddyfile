@@ -1,0 +1,13 @@
+# Forward http-01 challenges for your internal names to certdock.
+#
+# Caddy and certdock must share a Docker network (CERTDOCK_PROXY_NETWORK in
+# compose.acme.yaml), and Caddy must listen on port 80 of the host.
+
+http://*.example.internal {
+	handle /.well-known/acme-challenge/* {
+		reverse_proxy certdock:8080
+	}
+	handle {
+		respond 404
+	}
+}
