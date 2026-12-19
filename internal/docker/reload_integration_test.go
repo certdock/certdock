@@ -11,7 +11,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
-	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/labels"
 )
 
 // TestReloadIntegration runs against a real Docker engine. It is skipped

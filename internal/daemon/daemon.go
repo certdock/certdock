@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/llewis1234/certdock/internal/certs"
-	"github.com/llewis1234/certdock/internal/docker"
-	"github.com/llewis1234/certdock/internal/labels"
-	"github.com/llewis1234/certdock/internal/metrics"
-	"github.com/llewis1234/certdock/internal/renew"
+	"github.com/certdock/certdock/internal/certs"
+	"github.com/certdock/certdock/internal/docker"
+	"github.com/certdock/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/metrics"
+	"github.com/certdock/certdock/internal/renew"
 )
 
 // IssueTimeout limits getting one certificate from the CA.

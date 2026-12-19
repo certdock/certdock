@@ -134,7 +134,7 @@ jobs:
         run: |
           cosign sign --yes "$IMAGE"
           cosign verify "$IMAGE" \
-            --certificate-identity-regexp '^https://github\.com/llewis1234/certdock/\.github/workflows/ci\.yml@refs/tags/v' \
+            --certificate-identity-regexp '^https://github\.com/certdock/certdock/\.github/workflows/ci\.yml@refs/tags/v' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             > /dev/null
       - name: Create the GitHub release

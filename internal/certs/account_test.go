@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/labels"
 )
 
 func TestLoadAccountKey(t *testing.T) {

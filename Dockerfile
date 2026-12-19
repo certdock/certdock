@@ -27,7 +27,7 @@ FROM gcr.io/distroless/static-debian12:latest@sha256:d75cdd72874d4790092fcb1b058
 
 LABEL org.opencontainers.image.title="certdock" \
       org.opencontainers.image.description="Automatic TLS certificates from your own step-ca for Docker containers" \
-      org.opencontainers.image.source="https://github.com/llewis1234/certdock" \
+      org.opencontainers.image.source="https://github.com/certdock/certdock" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 COPY --from=build /out/certdock /usr/local/bin/certdock

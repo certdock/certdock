@@ -7,7 +7,7 @@ set -eu
 
 tag=$1
 digest=${2:-}
-repo=llewis1234/certdock
+repo=certdock/certdock
 
 echo "## Image"
 echo

@@ -19,14 +19,14 @@ import (
 
 	"github.com/moby/moby/client"
 
-	"github.com/llewis1234/certdock/internal/certs"
-	"github.com/llewis1234/certdock/internal/config"
-	"github.com/llewis1234/certdock/internal/daemon"
-	"github.com/llewis1234/certdock/internal/docker"
-	"github.com/llewis1234/certdock/internal/labels"
-	"github.com/llewis1234/certdock/internal/metrics"
-	"github.com/llewis1234/certdock/internal/renew"
-	"github.com/llewis1234/certdock/internal/server"
+	"github.com/certdock/certdock/internal/certs"
+	"github.com/certdock/certdock/internal/config"
+	"github.com/certdock/certdock/internal/daemon"
+	"github.com/certdock/certdock/internal/docker"
+	"github.com/certdock/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/metrics"
+	"github.com/certdock/certdock/internal/renew"
+	"github.com/certdock/certdock/internal/server"
 )
 
 // issueTimeout limits one issue command, from connecting to the CA to

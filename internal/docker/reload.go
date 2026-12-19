@@ -10,7 +10,7 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 
-	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/labels"
 )
 
 // DefaultReloadTimeout limits one reload, including a restart or the full

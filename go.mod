@@ -1,4 +1,4 @@
-module github.com/llewis1234/certdock
+module github.com/certdock/certdock
 
 go 1.27.5
 

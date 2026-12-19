@@ -16,7 +16,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
-	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/labels"
 )
 
 // LabelProject is the label that Docker Compose sets to the project name.

@@ -1,6 +1,6 @@
 # certdock
 
-[![CI](https://github.com/llewis1234/certdock/actions/workflows/ci.yml/badge.svg)](https://github.com/llewis1234/certdock/actions/workflows/ci.yml)
+[![CI](https://github.com/certdock/certdock/actions/workflows/ci.yml/badge.svg)](https://github.com/certdock/certdock/actions/workflows/ci.yml)
 
 **Automatic TLS certificates from your own
 [step-ca](https://github.com/smallstep/certificates) for Docker containers.**
@@ -54,7 +54,7 @@ that domain, change `hello.example.internal` in `examples/compose.yaml` and
 provisioner, so that you can limit or remove it later.
 
 ```sh
-git clone https://github.com/llewis1234/certdock.git
+git clone https://github.com/certdock/certdock.git
 cd certdock
 
 install -d -m 700 secrets
@@ -82,7 +82,7 @@ docker compose logs certdock   # must show "certdock started"
 ```
 
 `compose.yaml` uses a fixed version of the image
-`ghcr.io/llewis1234/certdock`, for amd64 and arm64. To update, change the
+`ghcr.io/certdock/certdock`, for amd64 and arm64. To update, change the
 version there, or set `CERTDOCK_IMAGE` in `.env`, and run `docker compose up -d`
 again. `docker compose run --rm certdock version` shows the version.
 
@@ -396,16 +396,20 @@ GitHub Actions workflow that builds them, with no long-lived key. To check
 that an image was built by this repository's workflow from a release tag:
 
 ```sh
-cosign verify ghcr.io/llewis1234/certdock:0.2.0 \
-  --certificate-identity-regexp '^https://github\.com/llewis1234/certdock/\.github/workflows/ci\.yml@refs/tags/v' \
+cosign verify ghcr.io/certdock/certdock:0.2.1 \
+  --certificate-identity-regexp '^https://github\.com/certdock/certdock/\.github/workflows/ci\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Releases before 0.1.1 are not signed. Each image also has an SBOM (the list
-of the packages in it) and build provenance:
+Releases up to 0.2.0 were published as `ghcr.io/llewis1234/certdock`. To
+verify one of them, use that image name, and `llewis1234` instead of the first
+`certdock` in the identity. Releases before 0.1.1 are not signed.
+
+Each image also has an SBOM (the list of the packages in it) and build
+provenance:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/llewis1234/certdock:0.2.0 \
+docker buildx imagetools inspect ghcr.io/certdock/certdock:0.2.1 \
   --format '{{ json .SBOM }}'
 ```
 

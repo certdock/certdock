@@ -26,9 +26,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/llewis1234/certdock/internal/certs"
-	"github.com/llewis1234/certdock/internal/config"
-	"github.com/llewis1234/certdock/internal/docker"
+	"github.com/certdock/certdock/internal/certs"
+	"github.com/certdock/certdock/internal/config"
+	"github.com/certdock/certdock/internal/docker"
 )
 
 func TestDescribe(t *testing.T) {

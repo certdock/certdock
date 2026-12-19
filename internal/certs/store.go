@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/llewis1234/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/labels"
 )
 
 // File names inside each certificate folder. They match autocert, so that

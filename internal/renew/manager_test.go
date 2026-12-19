@@ -15,9 +15,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/llewis1234/certdock/internal/certs"
-	"github.com/llewis1234/certdock/internal/labels"
-	"github.com/llewis1234/certdock/internal/metrics"
+	"github.com/certdock/certdock/internal/certs"
+	"github.com/certdock/certdock/internal/labels"
+	"github.com/certdock/certdock/internal/metrics"
 )
 
 // lifetime of the fake certificates. Without jitter, they are renewed

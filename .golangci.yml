@@ -50,7 +50,7 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/llewis1234/certdock
+        - github.com/certdock/certdock
 
 issues:
   # Show every finding, not only the first few of each kind.
