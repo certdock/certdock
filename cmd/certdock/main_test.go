@@ -2,11 +2,21 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,14 +130,72 @@ func TestHealthcheck(t *testing.T) {
 	}
 }
 
-func TestACMENotAvailable(t *testing.T) {
+func TestIssueACME(t *testing.T) {
 	t.Setenv(config.EnvCAURL, "https://ca.example.internal:9443")
 	t.Setenv(config.EnvRoot, "/run/secrets/root_ca.pem")
 	t.Setenv(config.EnvCertDir, t.TempDir())
 	t.Setenv(config.EnvACMEDirectory, "https://ca.example.internal:9443/acme/acme/directory")
-	for _, args := range [][]string{{"run"}, {"issue", "--name", "a.example.internal"}} {
-		if err := run(args, io.Discard); !errors.Is(err, errACMENotAvailable) {
-			t.Errorf("run(%q) error = %v, want %v", args, err, errACMENotAvailable)
-		}
+	if err := run([]string{"issue", "--name", "a.example.internal"}, io.Discard); !errors.Is(err, errIssueACME) {
+		t.Errorf("issue error = %v, want %v", err, errIssueACME)
 	}
+}
+
+// newIssuer must return a nil interface on errors, not a nil pointer in an
+// interface, so that callers can compare it with nil.
+func TestNewIssuerErrors(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root_ca.pem")
+	if err := os.WriteFile(root, testRootPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := map[string]config.Config{
+		"JWK, missing password file": {
+			CAURL: "https://127.0.0.1:1", Root: root, Provisioner: "certdock",
+			PasswordFile: filepath.Join(dir, "missing"), CertDir: dir,
+		},
+		"JWK, CA unreachable": {
+			CAURL: "https://127.0.0.1:1", Root: root, Provisioner: "certdock",
+			PasswordFile: root, CertDir: dir,
+		},
+		"ACME, CA unreachable": {
+			CAURL: "https://127.0.0.1:1", Root: root, CertDir: dir,
+			ACMEDirectory: "https://127.0.0.1:1/acme/acme/directory", ACMEListen: ":8080",
+		},
+	}
+	for name, cfg := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			iss, challenges, err := newIssuer(ctx, cfg)
+			if err == nil {
+				t.Fatal("newIssuer() error = nil")
+			}
+			if iss != nil || challenges != nil {
+				t.Errorf("newIssuer() = %#v, %v, want nil values with the error", iss, challenges)
+			}
+		})
+	}
+}
+
+// testRootPEM returns a self-signed CA certificate.
+func testRootPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test Root CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }

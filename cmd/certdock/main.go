@@ -39,8 +39,46 @@ const pingTimeout = 5 * time.Second
 // healthTimeout limits one healthcheck command.
 const healthTimeout = 3 * time.Second
 
-// errACMENotAvailable is returned until ACME issuing is implemented.
-var errACMENotAvailable = errors.New(config.EnvACMEDirectory + " is set, but ACME is not available in this version of certdock yet")
+// caTimeout limits connecting to the CA at startup. The ACME client retries
+// some failures until its context ends, so it must have a deadline.
+const caTimeout = time.Minute
+
+// errIssueACME is returned by "certdock issue" in ACME mode, which it does
+// not support yet.
+var errIssueACME = errors.New("certdock issue does not support ACME yet (" + config.EnvACMEDirectory + " is set)")
+
+// issuer is what the daemon and the renewal manager need. Both the JWK and
+// the ACME issuer have it.
+type issuer interface {
+	daemon.Issuer
+	renew.Issuer
+}
+
+// newIssuer returns the ACME issuer if cfg.UseACME, else the JWK issuer.
+// In ACME mode it also returns the challenge responses to serve.
+func newIssuer(ctx context.Context, cfg config.Config) (issuer, *certs.Challenges, error) {
+	if cfg.UseACME() {
+		ctx, cancel := context.WithTimeout(ctx, caTimeout)
+		defer cancel()
+		challenges := certs.NewChallenges()
+		iss, err := certs.NewACMEIssuer(ctx, cfg.ACMEDirectory, cfg.CAURL, cfg.Root, cfg.CertDir, challenges)
+		if err != nil {
+			return nil, nil, err
+		}
+		return iss, challenges, nil
+	}
+
+	password, err := cfg.Password()
+	if err != nil {
+		return nil, nil, err
+	}
+	iss, err := certs.NewIssuer(cfg.CAURL, cfg.Root, cfg.Provisioner, password)
+	clear(password) // the provisioner key is decrypted; the password is no longer needed
+	if err != nil {
+		return nil, nil, err
+	}
+	return iss, nil, nil
+}
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -95,6 +133,8 @@ Run "certdock <command> -h" for the options of a command.
 Settings (environment variables):
   CERTDOCK_CA_URL, CERTDOCK_ROOT, CERTDOCK_PROVISIONER,
   CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (run, issue)
+  CERTDOCK_ACME_DIRECTORY (run; use ACME instead of CERTDOCK_PROVISIONER
+  and CERTDOCK_PASSWORD_FILE), CERTDOCK_ACME_LISTEN (default :8080)
   CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL, CERTDOCK_LOG_FORMAT (json or text)
   CERTDOCK_LISTEN (address of /healthz and /metrics, default :9310, or off)
   CERTDOCK_ALLOW_EXEC (run; allow step.reload=exec:, default false)
@@ -119,14 +159,7 @@ func runDaemon(args []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.UseACME() {
-		return errACMENotAvailable
-	}
 	log := newLogger(os.Stderr, cfg.LogLevel, cfg.LogFormat)
-	password, err := cfg.Password()
-	if err != nil {
-		return err
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -137,24 +170,35 @@ func runDaemon(args []string) error {
 	}
 	defer cli.Close()
 
-	issuer, err := certs.NewIssuer(cfg.CAURL, cfg.Root, cfg.Provisioner, password)
-	clear(password)
-	if err != nil {
-		return err
-	}
-
-	// Open the port before starting, so that a port in use is an error.
-	var listener net.Listener
+	// Open the ports before starting, so that a port in use is an error.
+	var listener, challengeListener net.Listener
 	if cfg.Listen != config.ListenOff {
 		listener, err = new(net.ListenConfig).Listen(ctx, "tcp", cfg.Listen)
 		if err != nil {
 			return fmt.Errorf("%s: %w", config.EnvListen, err)
 		}
 	}
+	if cfg.UseACME() {
+		challengeListener, err = new(net.ListenConfig).Listen(ctx, "tcp", cfg.ACMEListen)
+		if err != nil {
+			return fmt.Errorf("%s: %w", config.EnvACMEListen, err)
+		}
+	}
 
-	log.Info("certdock started", "version", buildVersion(),
-		"ca", cfg.CAURL, "provisioner", cfg.Provisioner, "cert_dir", cfg.CertDir,
-		"docker", cli.DaemonHost(), "projects", cfg.Projects, "allow_exec", cfg.AllowExec, "listen", cfg.Listen)
+	issuer, challenges, err := newIssuer(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
+	attrs := []any{"version", buildVersion(), "ca", cfg.CAURL}
+	if cfg.UseACME() {
+		attrs = append(attrs, "acme_directory", cfg.ACMEDirectory, "acme_listen", cfg.ACMEListen)
+	} else {
+		attrs = append(attrs, "provisioner", cfg.Provisioner)
+	}
+	attrs = append(attrs, "cert_dir", cfg.CertDir, "docker", cli.DaemonHost(), "projects", cfg.Projects,
+		"allow_exec", cfg.AllowExec, "listen", cfg.Listen)
+	log.Info("certdock started", attrs...)
 	if cfg.AllowExec {
 		log.Warn("exec reloads are on (CERTDOCK_ALLOW_EXEC=true): certdock can run commands in containers, which gives it root access to the host")
 	}
@@ -175,6 +219,13 @@ func runDaemon(args []string) error {
 		httpServer.Go(func() {
 			if err := server.Serve(ctx, listener, server.Handler(watcher.Connected, m.Handler())); err != nil {
 				log.Error("health check and metrics stopped", "error", err)
+			}
+		})
+	}
+	if challengeListener != nil {
+		httpServer.Go(func() {
+			if err := server.Serve(ctx, challengeListener, challenges); err != nil {
+				log.Error("ACME challenge server stopped", "error", err)
 			}
 		})
 	}
@@ -248,11 +299,7 @@ func issue(args []string, out io.Writer) error {
 		return err
 	}
 	if cfg.UseACME() {
-		return errACMENotAvailable
-	}
-	password, err := cfg.Password()
-	if err != nil {
-		return err
+		return errIssueACME
 	}
 
 	// Ctrl-C or SIGTERM cancels the request.
@@ -261,8 +308,7 @@ func issue(args []string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, issueTimeout)
 	defer cancel()
 
-	issuer, err := certs.NewIssuer(cfg.CAURL, cfg.Root, cfg.Provisioner, password)
-	clear(password) // the provisioner key is decrypted; the password is no longer needed
+	issuer, _, err := newIssuer(ctx, cfg)
 	if err != nil {
 		return err
 	}
