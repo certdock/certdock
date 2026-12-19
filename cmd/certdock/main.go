@@ -90,6 +90,35 @@ func newIssuer(ctx context.Context, cfg config.Config) (issuer, *certs.Challenge
 	return iss, nil, nil
 }
 
+// caRetryDelay is how long run waits before it tries again to reach the CA.
+const caRetryDelay = 5 * time.Second
+
+// waitForCA calls connect until it succeeds, fails for another reason than
+// an unreachable CA, or ctx is done. At boot the CA may start after certdock.
+func waitForCA(ctx context.Context, log *slog.Logger, delay time.Duration,
+	connect func(context.Context) (issuer, *certs.Challenges, error),
+) (issuer, *certs.Challenges, error) {
+	for {
+		iss, challenges, err := connect(ctx)
+		if err == nil || !unreachable(err) {
+			return iss, challenges, err
+		}
+		log.Warn("cannot reach the CA, trying again", "in", delay, "error", err)
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+// unreachable reports whether err means that no connection could be made,
+// for example because a name does not resolve or a port is closed.
+func unreachable(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr)
+}
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "certdock:", err)
@@ -195,7 +224,13 @@ func runDaemon(args []string) error {
 		}
 	}
 
-	issuer, challenges, err := newIssuer(ctx, cfg)
+	issuer, challenges, err := waitForCA(ctx, log, caRetryDelay, func(ctx context.Context) (issuer, *certs.Challenges, error) {
+		return newIssuer(ctx, cfg)
+	})
+	if ctx.Err() != nil {
+		log.Info("certdock stopped")
+		return nil
+	}
 	if err != nil {
 		return err
 	}

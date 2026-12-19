@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/llewis1234/certdock/internal/certs"
@@ -181,6 +184,9 @@ func TestNewIssuerErrors(t *testing.T) {
 			if iss != nil || challenges != nil {
 				t.Errorf("newIssuer() = %#v, %v, want nil values with the error", iss, challenges)
 			}
+			if got, want := unreachable(err), strings.HasSuffix(name, "CA unreachable"); got != want {
+				t.Errorf("unreachable(%v) = %v, want %v", err, got, want)
+			}
 		})
 	}
 }
@@ -206,4 +212,75 @@ func testRootPEM(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestWaitForCA(t *testing.T) {
+	refused := fmt.Errorf("load provisioner: %w", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")})
+	badRoot := errors.New("root does not match the CA")
+	delay := 5 * time.Second
+
+	tests := []struct {
+		name     string
+		errs     []error // returned by the calls before the last one
+		last     error
+		wantErr  error
+		wantWait time.Duration
+	}{
+		{"reachable", nil, nil, nil, 0},
+		{"CA starts later", []error{refused, refused}, nil, nil, 2 * delay},
+		{"configuration error", nil, badRoot, badRoot, 0},
+		{"configuration error after a wait", []error{refused}, badRoot, badRoot, delay},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				log := slog.New(slog.NewTextHandler(&logs, nil))
+				calls := 0
+				start := time.Now()
+				iss, _, err := waitForCA(t.Context(), log, delay, func(context.Context) (issuer, *certs.Challenges, error) {
+					calls++
+					if calls <= len(tt.errs) {
+						return nil, nil, tt.errs[calls-1]
+					}
+					if tt.last != nil {
+						return nil, nil, tt.last
+					}
+					return &certs.ACMEIssuer{}, nil, nil
+				})
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("error = %v, want %v", err, tt.wantErr)
+				}
+				if (iss == nil) != (tt.wantErr != nil) {
+					t.Errorf("issuer = %v with error %v", iss, err)
+				}
+				if calls != len(tt.errs)+1 {
+					t.Errorf("calls = %d, want %d", calls, len(tt.errs)+1)
+				}
+				if got := time.Since(start); got != tt.wantWait {
+					t.Errorf("waited %v, want %v", got, tt.wantWait)
+				}
+				if got := strings.Count(logs.String(), "cannot reach the CA, trying again"); got != len(tt.errs) {
+					t.Errorf("%d warnings, want %d:\n%s", got, len(tt.errs), logs.String())
+				}
+			})
+		})
+	}
+}
+
+func TestWaitForCAStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		refused := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+		go func() {
+			time.Sleep(12 * time.Second)
+			cancel()
+		}()
+		iss, _, err := waitForCA(ctx, slog.New(slog.DiscardHandler), 5*time.Second, func(context.Context) (issuer, *certs.Challenges, error) {
+			return nil, nil, refused
+		})
+		if !errors.Is(err, context.Canceled) || iss != nil {
+			t.Errorf("waitForCA() = %v, %v, want context.Canceled", iss, err)
+		}
+	})
 }
