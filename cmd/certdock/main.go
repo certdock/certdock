@@ -48,6 +48,7 @@ const caTimeout = time.Minute
 type issuer interface {
 	daemon.Issuer
 	renew.Issuer
+	Provisioner() certs.Provisioner
 }
 
 // explainIssueError adds a hint to an ACME challenge failure of "certdock
@@ -212,7 +213,7 @@ func runDaemon(args []string) error {
 		log.Warn("exec reloads are on (CERTDOCK_ALLOW_EXEC=true): certdock can run commands in containers, which gives it root access to the host")
 	}
 
-	store := certs.Store{Dir: cfg.CertDir}
+	store := certs.Store{Dir: cfg.CertDir, Provisioner: issuer.Provisioner()}
 	reloader := docker.NewReloader(cli)
 	locks := &certs.Locks{}
 	m := metrics.New()

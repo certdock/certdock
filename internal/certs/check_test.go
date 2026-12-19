@@ -1,12 +1,17 @@
 package certs
 
 import (
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/smallstep/certificates/api"
+	"github.com/smallstep/certificates/authority/provisioner"
 )
 
 func TestCheck(t *testing.T) {
@@ -195,6 +200,97 @@ func TestCheckDuration(t *testing.T) {
 			}
 			if tt.want == StateInvalid && !strings.Contains(got.Reason, "certificate lifetime is "+tt.lifetime.String()+", labels want "+tt.duration.String()) {
 				t.Errorf("Reason = %q", got.Reason)
+			}
+		})
+	}
+}
+
+func provisionerExtension(t *testing.T, e *provisioner.Extension) pkix.Extension {
+	t.Helper()
+	ext, err := e.ToExtension()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ext
+}
+
+// bundleWithExtensions returns a valid Bundle for name with extra
+// certificate extensions.
+func (p *testPKI) bundleWithExtensions(t *testing.T, name string, exts ...pkix.Extension) *Bundle {
+	t.Helper()
+	key := newKey(t)
+	now := time.Now()
+	leaf := newCert(t, &x509.Certificate{
+		Subject:         pkix.Name{CommonName: name},
+		DNSNames:        []string{name},
+		NotBefore:       now.Add(-time.Hour),
+		NotAfter:        now.Add(time.Hour),
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtraExtensions: exts,
+	}, p.inter, key, p.interKey)
+	b, err := newBundle(&api.SignResponse{
+		CertChainPEM: []api.Certificate{{Certificate: leaf}, {Certificate: p.inter}},
+	}, key, p.rootPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestCheckProvisioner(t *testing.T) {
+	p := newTestPKI(t)
+	name := "app.example.internal"
+	jwk := func(n string) pkix.Extension {
+		return provisionerExtension(t, &provisioner.Extension{Type: provisioner.TypeJWK, Name: n, CredentialID: "kid"})
+	}
+	acme := func(n string) pkix.Extension {
+		return provisionerExtension(t, &provisioner.Extension{Type: provisioner.TypeACME, Name: n})
+	}
+	broken := pkix.Extension{Id: provisioner.StepOIDProvisioner, Value: []byte("not ASN.1")}
+	wantJWK := Provisioner{Type: provisioner.TypeJWK, Name: "certdock"}
+	wantACME := Provisioner{Type: provisioner.TypeACME}
+
+	tests := []struct {
+		name   string
+		want   Provisioner
+		exts   []pkix.Extension
+		reason string // "" = valid
+	}{
+		{"no check", Provisioner{}, nil, ""},
+		{"no check, any provisioner", Provisioner{}, []pkix.Extension{acme("acme")}, ""},
+		{"JWK", wantJWK, []pkix.Extension{jwk("certdock")}, ""},
+		{"ACME, any name", wantACME, []pkix.Extension{acme("acme")}, ""},
+		{"ACME, other name", wantACME, []pkix.Extension{acme("homelab")}, ""},
+		{"JWK to ACME", wantACME, []pkix.Extension{jwk("certdock")},
+			`certificate is from the JWK provisioner "certdock", certdock uses an ACME provisioner`},
+		{"ACME to JWK", wantJWK, []pkix.Extension{acme("acme")},
+			`certificate is from the ACME provisioner "acme", certdock uses the JWK provisioner "certdock"`},
+		{"other JWK provisioner", wantJWK, []pkix.Extension{jwk("admin")},
+			`certificate is from the JWK provisioner "admin", certdock uses the JWK provisioner "certdock"`},
+		{"no extension", wantJWK, nil,
+			`certificate is from an unknown provisioner, certdock uses the JWK provisioner "certdock"`},
+		{"unreadable extension", wantACME, []pkix.Extension{broken},
+			`certificate is from an unknown provisioner, certdock uses an ACME provisioner`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := Store{Dir: t.TempDir(), Provisioner: tt.want}
+			if err := s.Write(name, p.bundleWithExtensions(t, name, tt.exts...), FileOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Check(name, []string{name}, 0, p.rootPEM, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.reason == "" {
+				if got.State != StateValid {
+					t.Errorf("State = %v (%s), want valid", got.State, got.Reason)
+				}
+				return
+			}
+			if got.State != StateInvalid || got.Reason != tt.reason {
+				t.Errorf("Check = %v %q, want invalid %q", got.State, got.Reason, tt.reason)
 			}
 		})
 	}

@@ -112,7 +112,7 @@ func TestIntegrationACME(t *testing.T) {
 		t.Errorf("renewed lifetime = %v, want %v", got, lifetime)
 	}
 
-	store := Store{Dir: certDir}
+	store := Store{Dir: certDir, Provisioner: iss.Provisioner()}
 	if err := store.Write(name, renewed, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}

@@ -73,7 +73,7 @@ func TestIntegrationIssueRenew(t *testing.T) {
 	}
 	t.Logf("issued until %s, renewed until %s", first.NotAfter.Format(time.TimeOnly), renewed.NotAfter.Format(time.TimeOnly))
 
-	store := Store{Dir: t.TempDir()}
+	store := Store{Dir: t.TempDir(), Provisioner: iss.Provisioner()}
 	if err := store.Write(name, renewed, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/smallstep/certificates/api"
+	"github.com/smallstep/certificates/authority/provisioner"
 	"github.com/smallstep/certificates/ca"
 )
 
@@ -37,14 +38,14 @@ type Issuer struct {
 // NewIssuer connects to the CA and loads the provisioner key. It fails if
 // the CA cannot be reached, the root does not match the CA, or the password
 // does not decrypt the provisioner key.
-func NewIssuer(caURL, rootFile, provisioner string, password []byte) (*Issuer, error) {
+func NewIssuer(caURL, rootFile, name string, password []byte) (*Issuer, error) {
 	root, err := readRoot(rootFile)
 	if err != nil {
 		return nil, err
 	}
-	p, err := ca.NewProvisioner(provisioner, "", caURL, password, ca.WithRootFile(rootFile))
+	p, err := ca.NewProvisioner(name, "", caURL, password, ca.WithRootFile(rootFile))
 	if err != nil {
-		return nil, fmt.Errorf("load provisioner %q from %s: %w", provisioner, caURL, err)
+		return nil, fmt.Errorf("load provisioner %q from %s: %w", name, caURL, err)
 	}
 	return &Issuer{prov: p, root: root}, nil
 }
@@ -52,6 +53,11 @@ func NewIssuer(caURL, rootFile, provisioner string, password []byte) (*Issuer, e
 // Root returns the root CA certificate (PEM) that certificates must chain to.
 func (i *Issuer) Root() []byte {
 	return i.root
+}
+
+// Provisioner returns the JWK provisioner that issues the certificates.
+func (i *Issuer) Provisioner() Provisioner {
+	return Provisioner{Type: provisioner.TypeJWK, Name: i.prov.Name()}
 }
 
 // Issue gets a new certificate for name and sans. A new key is made for each

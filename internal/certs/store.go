@@ -34,6 +34,9 @@ type FileOptions struct {
 // certificate name.
 type Store struct {
 	Dir string
+	// Provisioner is the provisioner that Check expects. The zero value
+	// accepts any provisioner.
+	Provisioner Provisioner
 }
 
 // Path returns the folder for the certificate name.

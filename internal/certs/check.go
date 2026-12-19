@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/smallstep/certificates/authority/provisioner"
 )
 
 // State is the result of checking the files of one certificate.
@@ -51,6 +53,31 @@ type Status struct {
 	Modified  time.Time // when site.crt was last written
 }
 
+// Provisioner is the step-ca provisioner that certificates must come from.
+// The zero value accepts any provisioner.
+type Provisioner struct {
+	Type provisioner.Type
+	Name string // empty: any provisioner of this type
+}
+
+func (p Provisioner) String() string {
+	if p.Name == "" {
+		return "an " + p.Type.String() + " provisioner"
+	}
+	return fmt.Sprintf("the %s provisioner %q", p.Type, p.Name)
+}
+
+// issuedBy reports whether c comes from p, and which provisioner it comes
+// from.
+func (p Provisioner) issuedBy(c *x509.Certificate) (bool, string) {
+	ext, ok := provisioner.GetProvisionerExtension(c)
+	if !ok {
+		return false, "an unknown provisioner"
+	}
+	got := Provisioner{Type: ext.Type, Name: ext.Name}
+	return got.Type == p.Type && (p.Name == "" || got.Name == p.Name), got.String()
+}
+
 // maxBackdate is how much longer than the requested duration a
 // certificate may be. step-ca starts certificates one minute in the past by
 // default, so a certificate for 10m is valid for 11m.
@@ -59,8 +86,10 @@ const maxBackdate = 2 * time.Minute
 // Check reports whether the files in <Dir>/<name>/ can be used as they are:
 // all three files exist, the key matches the certificate, the certificate
 // chains to root and is valid at now, the SANs are exactly sans, root.crt
-// is root, and, if duration is not 0, the certificate lifetime is duration
-// (plus at most maxBackdate).
+// is root, the certificate comes from s.Provisioner (if set), and, if
+// duration is not 0, the certificate lifetime is duration (plus at most
+// maxBackdate). step-ca renews a certificate only while the provisioner that
+// issued it exists, so a certificate from another provisioner is replaced.
 //
 // Check returns an error only when the files cannot be read for another
 // reason than not existing, for example a permission error.
@@ -132,6 +161,12 @@ func (s Store) Check(name string, sans []string, duration time.Duration, root []
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}); err != nil {
 		return withReason("certificate does not chain to the current root CA: %v", err)
+	}
+
+	if want := s.Provisioner; want.Type != 0 {
+		if ok, got := want.issuedBy(leaf); !ok {
+			return withReason("certificate is from %s, certdock uses %s", got, want)
+		}
 	}
 
 	if got, want := certSANs(leaf), normalizeSANs(sans); !slices.Equal(got, want) {

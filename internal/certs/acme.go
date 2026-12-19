@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/smallstep/certificates/authority/provisioner"
 	"github.com/smallstep/certificates/ca"
 	"golang.org/x/crypto/acme"
 )
@@ -93,6 +94,12 @@ func (i *ACMEIssuer) register(ctx context.Context) error {
 // Root returns the root CA certificate (PEM) that certificates must chain to.
 func (i *ACMEIssuer) Root() []byte {
 	return i.root
+}
+
+// Provisioner returns the provisioner type that issues the certificates. The
+// name is not known: the directory URL is not required to contain it.
+func (i *ACMEIssuer) Provisioner() Provisioner {
+	return Provisioner{Type: provisioner.TypeACME}
 }
 
 // Issue gets a new certificate for name and sans. A new key is made for each

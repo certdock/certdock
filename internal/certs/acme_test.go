@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smallstep/certificates/authority/provisioner"
 	"golang.org/x/crypto/acme"
 )
 
@@ -307,6 +309,9 @@ func (f *fakeACME) sign(der []byte) error {
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		ExtraExtensions: []pkix.Extension{
+			provisionerExtension(f.t, &provisioner.Extension{Type: provisioner.TypeACME, Name: "acme"}),
+		},
 	}, f.pki.inter, csr.PublicKey, f.pki.interKey)
 	if err != nil {
 		return err
@@ -372,6 +377,15 @@ func TestACMEIssue(t *testing.T) {
 	}
 	if got := b.NotAfter.Sub(b.NotBefore); got < 10*time.Minute || got > 12*time.Minute {
 		t.Errorf("lifetime = %v, want about 11m (10m plus the 1m backdate)", got)
+	}
+
+	s := Store{Dir: t.TempDir(), Provisioner: i.Provisioner()}
+	if err := s.Write("app.example.internal", b, FileOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Check("app.example.internal", []string{"app.example.internal", "192.0.2.10"}, 10*time.Minute, i.Root(), time.Now())
+	if err != nil || st.State != StateValid {
+		t.Errorf("Check = %v %q, %v; want valid", st.State, st.Reason, err)
 	}
 
 	pair, err := tls.X509KeyPair(b.Cert, b.Key)

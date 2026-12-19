@@ -175,17 +175,12 @@ Test it with a certificate that no container uses:
 docker compose run --rm certdock issue --name acme-test.example.internal --duration 5m
 ```
 
-**4. Replace the old certificates, then remove the password.** step-ca renews
-a certificate only while the provisioner that issued it exists. To get new
-certificates through ACME, delete each `site.crt` and restart certdock. Each
-container restarts once.
+When it starts, certdock replaces every certificate that came from another
+provisioner, because step-ca renews a certificate only while the provisioner
+that issued it exists. Each of these containers then gets its `step.reload`.
 
-```sh
-sudo sh -c 'rm /srv/certdock/certs/*/site.crt'
-docker compose restart certdock
-```
-
-Then remove the JWK provisioner and its password:
+**4. Remove the password.** When the log shows a new certificate for each
+container, remove the JWK provisioner and its password:
 
 ```sh
 step ca provisioner remove certdock
