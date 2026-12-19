@@ -43,15 +43,22 @@ const healthTimeout = 3 * time.Second
 // some failures until its context ends, so it must have a deadline.
 const caTimeout = time.Minute
 
-// errIssueACME is returned by "certdock issue" in ACME mode, which it does
-// not support yet.
-var errIssueACME = errors.New("certdock issue does not support ACME yet (" + config.EnvACMEDirectory + " is set)")
-
 // issuer is what the daemon and the renewal manager need. Both the JWK and
 // the ACME issuer have it.
 type issuer interface {
 	daemon.Issuer
 	renew.Issuer
+}
+
+// explainIssueError adds a hint to an ACME challenge failure of "certdock
+// issue". It opens no port of its own: the running daemon answers the CA.
+func explainIssueError(cfg config.Config, err error) error {
+	if cfg.UseACME() && errors.Is(err, certs.ErrChallenge) {
+		return fmt.Errorf("%w (in ACME mode, \"certdock run\" answers the challenge for this command: "+
+			"check that it is running with the same %s, and that port 80 of the name reaches its %s)",
+			err, config.EnvCertDir, config.EnvACMEListen)
+	}
+	return err
 }
 
 // newIssuer returns the ACME issuer if cfg.UseACME, else the JWK issuer.
@@ -60,7 +67,9 @@ func newIssuer(ctx context.Context, cfg config.Config) (issuer, *certs.Challenge
 	if cfg.UseACME() {
 		ctx, cancel := context.WithTimeout(ctx, caTimeout)
 		defer cancel()
-		challenges := certs.NewChallenges()
+		// The challenge folder is shared with other certdock processes, so
+		// that the daemon also answers challenges for "certdock issue".
+		challenges := certs.NewChallenges(certs.ChallengeDir(cfg.CertDir))
 		iss, err := certs.NewACMEIssuer(ctx, cfg.ACMEDirectory, cfg.CAURL, cfg.Root, cfg.CertDir, challenges)
 		if err != nil {
 			return nil, nil, err
@@ -133,7 +142,7 @@ Run "certdock <command> -h" for the options of a command.
 Settings (environment variables):
   CERTDOCK_CA_URL, CERTDOCK_ROOT, CERTDOCK_PROVISIONER,
   CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (run, issue)
-  CERTDOCK_ACME_DIRECTORY (run; use ACME instead of CERTDOCK_PROVISIONER
+  CERTDOCK_ACME_DIRECTORY (run, issue; use ACME instead of CERTDOCK_PROVISIONER
   and CERTDOCK_PASSWORD_FILE), CERTDOCK_ACME_LISTEN (default :8080)
   CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL, CERTDOCK_LOG_FORMAT (json or text)
   CERTDOCK_LISTEN (address of /healthz and /metrics, default :9310, or off)
@@ -298,10 +307,6 @@ func issue(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if cfg.UseACME() {
-		return errIssueACME
-	}
-
 	// Ctrl-C or SIGTERM cancels the request.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -315,7 +320,7 @@ func issue(args []string, out io.Writer) error {
 
 	b, err := issuer.Issue(ctx, lc.Name, lc.SANs, lc.Duration)
 	if err != nil {
-		return err
+		return explainIssueError(cfg, err)
 	}
 
 	store := certs.Store{Dir: cfg.CertDir}

@@ -176,7 +176,10 @@ func (i *ACMEIssuer) authorize(ctx context.Context, url string) error {
 	if err != nil {
 		return err
 	}
-	remove := i.challenges.add(chal.Token, keyAuth)
+	remove, err := i.challenges.add(chal.Token, keyAuth)
+	if err != nil {
+		return err
+	}
 	defer remove()
 
 	c, err := i.client.Accept(ctx, chal)
@@ -186,21 +189,27 @@ func (i *ACMEIssuer) authorize(ctx context.Context, url string) error {
 	// step-ca checks the challenge while it answers. If it cannot fetch the
 	// response (no DNS record, nothing on port 80, a proxy error), it records
 	// the error but leaves the challenge pending, so waiting would only end
-	// at the deadline. Report the CA's reason instead.
+	// at the deadline. Report the CA's reason instead. A wrong response
+	// makes the challenge invalid, with the reason, too.
 	if c.Status != acme.StatusValid && c.Error != nil {
 		reason := c.Error.Error()
 		var ae *acme.Error
 		if errors.As(c.Error, &ae) && ae.Detail != "" {
 			reason = ae.Detail
 		}
-		return fmt.Errorf("http-01 challenge for %s: the CA could not check %s%s on port 80 of that name: %s",
-			z.Identifier.Value, ChallengePath, chal.Token, reason)
+		return fmt.Errorf("%w: the CA's check of %s%s on port 80 of %s failed: %s",
+			ErrChallenge, ChallengePath, chal.Token, z.Identifier.Value, reason)
 	}
 	if _, err := i.client.WaitAuthorization(ctx, z.URI); err != nil {
-		return fmt.Errorf("http-01 challenge for %s: %w", z.Identifier.Value, err)
+		return fmt.Errorf("%w for %s: %w", ErrChallenge, z.Identifier.Value, err)
 	}
 	return nil
 }
+
+// ErrChallenge is wrapped by Issue errors when the CA could not validate an
+// http-01 challenge, for example because the response is not reachable on
+// port 80 of the name.
+var ErrChallenge = errors.New("http-01 challenge failed")
 
 // Renew gets a new certificate with the same subject, SANs, key and
 // lifetime as current, over mutual TLS. It returns an error wrapping

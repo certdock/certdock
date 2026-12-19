@@ -42,6 +42,7 @@ type fakeACME struct {
 	wrongResponse bool // the CA sees another key authorization
 	preValid      bool // identifiers were proved for an earlier order
 	unreachable   bool // like step-ca when it cannot connect: pending, with an error
+	async         bool // validate later: the reply to the challenge is still pending
 
 	mu          sync.Mutex
 	registered  bool // the account exists (looked up or created)
@@ -144,7 +145,12 @@ func (f *fakeACME) handle(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/chal/"):
 		n := f.index(path)
 		f.validate(n)
-		f.json(w, http.StatusOK, f.authz(n)["challenges"].([]map[string]any)[0])
+		chal := f.authz(n)["challenges"].([]map[string]any)[0]
+		if f.async {
+			delete(chal, "error")
+			chal["status"] = "pending"
+		}
+		f.json(w, http.StatusOK, chal)
 
 	case path == "/finalize/1":
 		var req struct {
@@ -339,7 +345,7 @@ func newTestACMEIssuer(t *testing.T, f *fakeACME) (*ACMEIssuer, error) {
 		t.Fatal(err)
 	}
 	f.thumbprint = tp
-	f.challenges = NewChallenges()
+	f.challenges = NewChallenges("")
 	return newACMEIssuer(testContext(t), f.directory(), f.pki.rootPEM, key, nil, f.challenges)
 }
 
@@ -433,9 +439,12 @@ func TestACMEIssueErrors(t *testing.T) {
 	}{
 		{"rejected by policy", func(f *fakeACME) { f.reject = true }, "not allowed by policy"},
 		{"no http-01", func(f *fakeACME) { f.onlyDNS01 = true }, "the CA offers no http-01 challenge for app.example.internal"},
-		{"wrong response", func(f *fakeACME) { f.wrongResponse = true }, "http-01 challenge for app.example.internal"},
+		{"wrong response", func(f *fakeACME) { f.wrongResponse = true },
+			"http-01 challenge failed: the CA's check of /.well-known/acme-challenge/token-0 on port 80 of app.example.internal failed: got 200"},
+		{"wrong response, checked later", func(f *fakeACME) { f.wrongResponse, f.async = true, true },
+			"http-01 challenge failed for app.example.internal: acme: authorization error for app.example.internal"},
 		{"CA cannot connect", func(f *fakeACME) { f.unreachable = true },
-			"http-01 challenge for app.example.internal: the CA could not check /.well-known/acme-challenge/token-0 on port 80 of that name: connection refused"},
+			"http-01 challenge failed: the CA's check of /.well-known/acme-challenge/token-0 on port 80 of app.example.internal failed: connection refused"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -457,6 +466,9 @@ func TestACMEIssueErrors(t *testing.T) {
 			if err != nil && !strings.HasPrefix(err.Error(), "ACME order for app.example.internal") {
 				t.Errorf("Issue() error = %v, want it to name the certificate", err)
 			}
+			if challenge := strings.Contains(tt.want, "challenge failed"); errors.Is(err, ErrChallenge) != challenge {
+				t.Errorf("errors.Is(%v, ErrChallenge) = %v, want %v", err, !challenge, challenge)
+			}
 		})
 	}
 }
@@ -467,13 +479,13 @@ func TestNewACMEIssuerErrors(t *testing.T) {
 
 	t.Run("root does not match the CA", func(t *testing.T) {
 		other := newTestPKI(t)
-		_, err := newACMEIssuer(testContext(t), f.directory(), other.rootPEM, newKey(t), nil, NewChallenges())
+		_, err := newACMEIssuer(testContext(t), f.directory(), other.rootPEM, newKey(t), nil, NewChallenges(""))
 		if err == nil || !strings.Contains(err.Error(), "ACME account") {
 			t.Errorf("newACMEIssuer() error = %v, want a TLS error", err)
 		}
 	})
 	t.Run("root is not PEM", func(t *testing.T) {
-		_, err := newACMEIssuer(testContext(t), f.directory(), []byte("x"), newKey(t), nil, NewChallenges())
+		_, err := newACMEIssuer(testContext(t), f.directory(), []byte("x"), newKey(t), nil, NewChallenges(""))
 		if err == nil || !strings.Contains(err.Error(), "not a PEM certificate") {
 			t.Errorf("newACMEIssuer() error = %v", err)
 		}
@@ -532,7 +544,7 @@ func TestNewACMEIssuer(t *testing.T) {
 	}
 	certDir := filepath.Join(dir, "certs")
 
-	i, err := NewACMEIssuer(testContext(t), f.directory(), f.srv.URL, rootFile, certDir, NewChallenges())
+	i, err := NewACMEIssuer(testContext(t), f.directory(), f.srv.URL, rootFile, certDir, NewChallenges(""))
 	if err != nil {
 		t.Fatalf("NewACMEIssuer() error = %v", err)
 	}
@@ -545,7 +557,7 @@ func TestNewACMEIssuer(t *testing.T) {
 
 	// The next start uses the same account.
 	f.created = false
-	if _, err := NewACMEIssuer(testContext(t), f.directory(), f.srv.URL, rootFile, certDir, NewChallenges()); err != nil || f.created {
+	if _, err := NewACMEIssuer(testContext(t), f.directory(), f.srv.URL, rootFile, certDir, NewChallenges("")); err != nil || f.created {
 		t.Errorf("second NewACMEIssuer() error = %v, created = %v, want the existing account", err, f.created)
 	}
 
@@ -554,8 +566,14 @@ func TestNewACMEIssuer(t *testing.T) {
 		"bad cert folder": {f.srv.URL, rootFile, rootFile},
 		"bad CA URL":      {"https://[::1", rootFile, certDir},
 	} {
-		if _, err := NewACMEIssuer(testContext(t), f.directory(), args[0], args[1], args[2], NewChallenges()); err == nil {
+		if _, err := NewACMEIssuer(testContext(t), f.directory(), args[0], args[1], args[2], NewChallenges("")); err == nil {
 			t.Errorf("%s: NewACMEIssuer() error = nil", name)
 		}
+	}
+}
+
+func TestChallengeDir(t *testing.T) {
+	if got, want := ChallengeDir("/certs"), filepath.Join("/certs", ".acme", "challenges"); got != want {
+		t.Errorf("ChallengeDir() = %q, want %q", got, want)
 	}
 }

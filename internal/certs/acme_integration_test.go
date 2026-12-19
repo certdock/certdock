@@ -57,7 +57,7 @@ func TestIntegrationACME(t *testing.T) {
 		listen = ":8080"
 	}
 
-	challenges := NewChallenges()
+	challenges := NewChallenges("")
 	l, err := new(net.ListenConfig).Listen(context.Background(), "tcp", listen)
 	if err != nil {
 		t.Fatal(err)

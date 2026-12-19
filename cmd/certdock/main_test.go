@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/llewis1234/certdock/internal/certs"
 	"github.com/llewis1234/certdock/internal/config"
 	"github.com/llewis1234/certdock/internal/docker"
 )
@@ -130,13 +132,19 @@ func TestHealthcheck(t *testing.T) {
 	}
 }
 
-func TestIssueACME(t *testing.T) {
-	t.Setenv(config.EnvCAURL, "https://ca.example.internal:9443")
-	t.Setenv(config.EnvRoot, "/run/secrets/root_ca.pem")
-	t.Setenv(config.EnvCertDir, t.TempDir())
-	t.Setenv(config.EnvACMEDirectory, "https://ca.example.internal:9443/acme/acme/directory")
-	if err := run([]string{"issue", "--name", "a.example.internal"}, io.Discard); !errors.Is(err, errIssueACME) {
-		t.Errorf("issue error = %v, want %v", err, errIssueACME)
+func TestExplainIssueError(t *testing.T) {
+	challenge := fmt.Errorf("ACME order for a: %w: the CA's check failed", certs.ErrChallenge)
+	other := errors.New("CA unreachable")
+	acme := config.Config{ACMEDirectory: "https://ca.example.internal/acme/acme/directory"}
+
+	if err := explainIssueError(acme, challenge); !errors.Is(err, certs.ErrChallenge) || !strings.Contains(err.Error(), `"certdock run" answers the challenge`) {
+		t.Errorf("ACME challenge error = %v, want the hint", err)
+	}
+	if err := explainIssueError(acme, other); err.Error() != other.Error() {
+		t.Errorf("other error = %v, want it unchanged", err)
+	}
+	if err := explainIssueError(config.Config{}, challenge); err.Error() != challenge.Error() {
+		t.Errorf("JWK mode: error = %v, want it unchanged", err)
 	}
 }
 
