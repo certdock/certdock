@@ -26,7 +26,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 FROM gcr.io/distroless/static-debian12:latest@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
 
 LABEL org.opencontainers.image.title="certdock" \
-      org.opencontainers.image.description="Certificates from step-ca for labeled Docker containers" \
+      org.opencontainers.image.description="Automatic TLS certificates from your own step-ca for Docker containers" \
       org.opencontainers.image.source="https://github.com/llewis1234/certdock" \
       org.opencontainers.image.licenses="Apache-2.0"
 

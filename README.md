@@ -2,10 +2,11 @@
 
 [![CI](https://github.com/llewis1234/certdock/actions/workflows/ci.yml/badge.svg)](https://github.com/llewis1234/certdock/actions/workflows/ci.yml)
 
-certdock gives your Docker containers TLS certificates from your own
-[step-ca](https://github.com/smallstep/certificates). Add two labels and a
-volume to a service. certdock gets a certificate for it, renews it before it
-expires, and tells the container to reload.
+**Automatic TLS certificates from your own
+[step-ca](https://github.com/smallstep/certificates) for Docker containers.**
+
+Add two labels and a volume to a service. certdock gets a certificate for it,
+renews it before it expires, and tells the container to reload.
 
 ```yaml
 services:
@@ -395,7 +396,7 @@ GitHub Actions workflow that builds them, with no long-lived key. To check
 that an image was built by this repository's workflow from a release tag:
 
 ```sh
-cosign verify ghcr.io/llewis1234/certdock:0.1.1 \
+cosign verify ghcr.io/llewis1234/certdock:0.2.0 \
   --certificate-identity-regexp '^https://github\.com/llewis1234/certdock/\.github/workflows/ci\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -404,7 +405,7 @@ Releases before 0.1.1 are not signed. Each image also has an SBOM (the list
 of the packages in it) and build provenance:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/llewis1234/certdock:0.1.1 \
+docker buildx imagetools inspect ghcr.io/llewis1234/certdock:0.2.0 \
   --format '{{ json .SBOM }}'
 ```
 
