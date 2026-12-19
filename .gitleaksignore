@@ -1,0 +1,3 @@
+# Findings that are not secrets. One gitleaks fingerprint per line.
+# Placeholder key ("AAAA") in a test; the match starts at a BEGIN line in a prefix check.
+812d5b8a7f0fe79beaae90229c948f9bb3da14aa:internal/certs/issuer_test.go:private-key:156
