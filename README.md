@@ -90,8 +90,11 @@ again. `docker compose run --rm certdock version` shows the version.
 a certificate from your CA.
 
 ```sh
-docker compose -f examples/compose.yaml up -d
+docker compose --env-file .env -f examples/compose.yaml up -d
 ```
+
+`--env-file .env` makes Compose read the `.env` next to `compose.yaml`, so
+that the example uses the same `CERT_DIR` as certdock.
 
 **4. Connect to it.** Get a certificate for the client, then use it:
 

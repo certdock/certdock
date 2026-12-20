@@ -1,7 +1,8 @@
 # Example service managed by certdock.
 #
-# certdock must run on the same host with CERTDOCK_CERT_DIR set to the same
-# folder as CERT_DIR below.
+# certdock must run on the same host, and CERT_DIR below must be the folder
+# that certdock writes to. From the repository root, pass certdock's .env:
+#   docker compose --env-file .env -f examples/compose.yaml up -d
 
 services:
   hello:
