@@ -370,9 +370,35 @@ To run the binary without Compose, see `certdock help` for all its variables.
 
 ## Monitoring
 
-certdock serves `/healthz` and `/metrics` on port 9310. The port is not
-published. To scrape it, attach Prometheus to the network `certdock_default`
-and use the target `certdock:9310`.
+`certdock status` shows each managed container, the expiry and next renewal
+of its certificate, and the last error:
+
+```console
+$ docker compose exec certdock certdock status
+NAME                    CONTAINER   STATE    EXPIRES                    NEXT RENEWAL               RELOAD
+db.example.internal     db-1        failing  2026-12-21 09:12 (in 21h)  2026-12-20 12:14 (in 2m)   signal:SIGHUP
+hello.example.internal  hello-1     ok       2026-12-21 10:40 (in 22h)  2026-12-21 02:31 (in 14h)  signal:SIGHUP
+
+Errors:
+  db-1 (3 attempts): renew: … connection refused
+```
+
+| State | Meaning |
+|---|---|
+| `ok` | The container runs and has a valid certificate. |
+| `created` | The certificate is ready; the container has not started yet. |
+| `failing` | The certificate could not be issued or renewed. certdock tries again. |
+| `skipped` | The labels are not valid. The error says why. |
+| `stopped` | The container is stopped. Its certificate is renewed again when it starts. |
+
+A failed reload is shown as an error, but does not change the state: reloads
+are not retried. `certdock status --json` prints the same report as JSON.
+
+The command asks the running daemon, on `/status`. The daemon also serves
+`/healthz` and `/metrics`, all on port 9310. The port is not published. To
+scrape the metrics, attach Prometheus to the network `certdock_default` and
+use the target `certdock:9310`. Anything that can reach the port can read the
+container names, certificate names and errors.
 
 | Metric | Meaning |
 |---|---|
@@ -507,7 +533,9 @@ services:
 
 ## Troubleshooting
 
-`docker compose logs certdock` shows what certdock does for each container.
+`docker compose exec certdock certdock status` shows the state and last error
+of each container. `docker compose logs certdock` shows what certdock does for
+each container.
 
 | Problem | Cause |
 |---|---|

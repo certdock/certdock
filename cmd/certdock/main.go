@@ -27,6 +27,7 @@ import (
 	"github.com/certdock/certdock/internal/metrics"
 	"github.com/certdock/certdock/internal/renew"
 	"github.com/certdock/certdock/internal/server"
+	"github.com/certdock/certdock/internal/status"
 )
 
 // issueTimeout limits one issue command, from connecting to the CA to
@@ -138,6 +139,8 @@ func run(args []string, out io.Writer) error {
 		return issue(args[1:], out)
 	case "watch":
 		return watch(args[1:], out)
+	case "status":
+		return showStatus(args[1:], out)
 	case "healthcheck":
 		return healthcheck(args[1:])
 	case "version":
@@ -162,6 +165,8 @@ Commands:
           and root.crt to $CERTDOCK_CERT_DIR/<name>/.
   watch   Print the containers that certdock manages, then follow their
           create, start, die and destroy events. Press Ctrl-C to stop.
+  status  Show the containers that the daemon on this host manages: the
+          state, expiry and next renewal of each certificate, and errors.
   healthcheck
           Exit with 0 if the daemon on this host is connected to Docker,
           and with 1 if not. For container health checks.
@@ -175,7 +180,8 @@ Settings (environment variables):
   CERTDOCK_ACME_DIRECTORY (run, issue; use ACME instead of CERTDOCK_PROVISIONER
   and CERTDOCK_PASSWORD_FILE), CERTDOCK_ACME_LISTEN (default :8080)
   CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL, CERTDOCK_LOG_FORMAT (json or text)
-  CERTDOCK_LISTEN (address of /healthz and /metrics, default :9310, or off)
+  CERTDOCK_LISTEN (address of /healthz, /metrics and /status, default :9310,
+  or off)
   CERTDOCK_ALLOW_EXEC (run; allow step.reload=exec:, default false)
   DOCKER_HOST (default unix:///var/run/docker.sock)
 `)
@@ -252,18 +258,21 @@ func runDaemon(args []string) error {
 	reloader := docker.NewReloader(cli)
 	locks := &certs.Locks{}
 	m := metrics.New()
+	board := status.New()
 	renewals := renew.NewManager(issuer, store, reloader, locks, log)
 	renewals.Metrics = m
+	renewals.Status = board
 	d := daemon.New(issuer, store, reloader, renewals, locks, log)
 	d.AllowExec = cfg.AllowExec
 	d.Metrics = m
+	d.Status = board
 	watcher := docker.NewWatcher(cli, cfg.Projects, log)
 
 	var httpServer sync.WaitGroup
 	if listener != nil {
 		httpServer.Go(func() {
-			if err := server.Serve(ctx, listener, server.Handler(watcher.Connected, m.Handler())); err != nil {
-				log.Error("health check and metrics stopped", "error", err)
+			if err := server.Serve(ctx, listener, server.Handler(watcher.Connected, m.Handler(), board)); err != nil {
+				log.Error("health check, metrics and status stopped", "error", err)
 			}
 		})
 	}

@@ -34,7 +34,8 @@ Integration tests are skipped unless `CERTDOCK_INTEGRATION=1` is set:
 | `internal/certs` | Issues and renews certificates, checks and writes files. |
 | `internal/renew` | Renewal schedule, one goroutine per container. |
 | `internal/daemon` | Decides what to do for each container event. |
-| `internal/metrics`, `internal/server` | Prometheus metrics, `/healthz`. |
+| `internal/status` | Live state of each container, for `certdock status`. |
+| `internal/metrics`, `internal/server` | Prometheus metrics, `/healthz`, `/status`. |
 
 ## Rules
 

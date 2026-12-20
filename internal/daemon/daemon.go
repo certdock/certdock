@@ -15,6 +15,7 @@ import (
 	"github.com/certdock/certdock/internal/labels"
 	"github.com/certdock/certdock/internal/metrics"
 	"github.com/certdock/certdock/internal/renew"
+	"github.com/certdock/certdock/internal/status"
 )
 
 // IssueTimeout limits getting one certificate from the CA.
@@ -65,6 +66,9 @@ type Daemon struct {
 
 	// Metrics records certificates and failures. It may be nil.
 	Metrics *metrics.Metrics
+
+	// Status records the state of each container. It may be nil.
+	Status *status.Board
 
 	issuer   Issuer
 	store    Store
@@ -215,23 +219,25 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
 	case docker.ActionDie:
 		d.renewer.Stop(ev.ID)
 		d.Metrics.Remove(ev.ID)
+		d.Status.Stopped(ev.ID)
 		log.Info("container stopped, no renewal until it starts")
 		return false
 	case docker.ActionDestroy:
 		d.takeIssuedOnCreate(ev.ID)
 		d.renewer.Stop(ev.ID)
 		d.Metrics.Remove(ev.ID)
+		d.Status.Remove(ev.ID)
 		log.Info("container removed, keeping certificate files")
 		return false
 	}
 
 	cfg, err := labels.Parse(ev.Labels)
-	if err != nil {
-		log.Error("invalid labels, skipping container", "error", err)
-		return false
+	if err == nil && cfg.Reload.Kind == labels.ReloadExec && !d.AllowExec {
+		err = errExecOff
 	}
-	if cfg.Reload.Kind == labels.ReloadExec && !d.AllowExec {
-		log.Error("invalid labels, skipping container", "error", errExecOff)
+	if err != nil {
+		d.Status.Skipped(ev.ID, ev.Name, ev.Labels[labels.KeyName], err)
+		log.Error("invalid labels, skipping container", "error", err)
 		return false
 	}
 	log = log.With("name", cfg.Name)
@@ -273,6 +279,7 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
 		log.Info("reloading container", "reload", cfg.Reload.String())
 		if err := d.reloader.Reload(ctx, ev.ID, cfg.Reload); err != nil {
 			d.Metrics.Failed(metrics.OpReload)
+			d.Status.ReloadFailed(ev.ID, "reload", err)
 			log.Error("reload failed", "reload", cfg.Reload.String(), "error", err)
 		}
 	}
@@ -294,11 +301,12 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, ev docker.Event, 
 	status, err = d.store.Check(cfg.Name, cfg.SANs, cfg.Duration, cfg.Formats, d.issuer.Root(), d.now())
 	if err != nil {
 		d.Metrics.Failed(metrics.OpIssue)
+		d.Status.Failed(ev.ID, ev.Name, cfg, "check", err)
 		log.Error("cannot check certificate files", "error", err)
 		return status, nil, false
 	}
 	if status.State == certs.StateValid {
-		d.setExpiry(ev, cfg.Name, status.NotAfter)
+		d.setExpiry(ev, cfg, status.NotAfter)
 		log.Info("certificate is valid", "expires", status.NotAfter)
 		return status, nil, true
 	}
@@ -309,24 +317,29 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, ev docker.Event, 
 	b, err = d.issuer.Issue(issueCtx, cfg.Name, cfg.SANs, cfg.Duration)
 	if err != nil {
 		d.Metrics.Failed(metrics.OpIssue)
+		d.Status.Failed(ev.ID, ev.Name, cfg, "issue", err)
 		log.Error("cannot issue certificate", "error", err)
 		return status, nil, false
 	}
 	if err := d.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner, Formats: cfg.Formats}); err != nil {
 		d.Metrics.Failed(metrics.OpIssue)
+		d.Status.Failed(ev.ID, ev.Name, cfg, "write", err)
 		log.Error("cannot write certificate files", "error", err)
 		return status, nil, false
 	}
-	d.setExpiry(ev, cfg.Name, b.NotAfter)
+	d.setExpiry(ev, cfg, b.NotAfter)
 	log.Info("certificate written", "expires", b.NotAfter)
 	return status, b, true
 }
 
-// setExpiry records the expiry for a running container. A created container
-// may never start, and its certificate is not renewed until then.
-func (d *Daemon) setExpiry(ev docker.Event, name string, notAfter time.Time) {
-	if ev.Action != docker.ActionCreate {
-		d.Metrics.SetExpiry(ev.ID, name, notAfter)
+// setExpiry records the expiry of the certificate of the container of ev.
+// The metric is only set for a running container: a created container may
+// never start, and its certificate is not renewed until then.
+func (d *Daemon) setExpiry(ev docker.Event, cfg labels.Config, notAfter time.Time) {
+	running := ev.Action != docker.ActionCreate
+	d.Status.Certificate(ev.ID, ev.Name, cfg, notAfter, running)
+	if running {
+		d.Metrics.SetExpiry(ev.ID, cfg.Name, notAfter)
 	}
 }
 
@@ -344,6 +357,7 @@ func (d *Daemon) takeIssuedOnCreate(id string) bool {
 func (d *Daemon) restart(ctx context.Context, log *slog.Logger, id string) {
 	if err := d.reloader.Restart(ctx, id); err != nil {
 		d.Metrics.Failed(metrics.OpReload)
+		d.Status.ReloadFailed(id, "restart", err)
 		log.Error("restart failed", "error", err)
 	}
 }

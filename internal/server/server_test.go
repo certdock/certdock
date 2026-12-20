@@ -14,6 +14,7 @@ import (
 func TestServe(t *testing.T) {
 	var healthy atomic.Bool
 	metrics := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "some_metric 1\n") })
+	status := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"containers":[]}`) })
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -21,7 +22,7 @@ func TestServe(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, l, Handler(healthy.Load, metrics)) }()
+	go func() { done <- Serve(ctx, l, Handler(healthy.Load, metrics, status)) }()
 
 	addr := l.Addr().String()
 	if err := Check(t.Context(), addr); err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), "not connected to Docker") {
@@ -38,6 +39,14 @@ func TestServe(t *testing.T) {
 		if err := Check(t.Context(), listen); err != nil {
 			t.Errorf("Check(%q) = %v", listen, err)
 		}
+	}
+
+	body, err := Get(t.Context(), ":"+port, StatusPath)
+	if err != nil || string(body) != `{"containers":[]}` {
+		t.Errorf("Get(%s) = %q, %v", StatusPath, body, err)
+	}
+	if _, err := Get(t.Context(), addr, "/nothing"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("Get(/nothing) = %v, want a 404 error", err)
 	}
 
 	for path, want := range map[string]int{"/metrics": 200, "/": 404} {
@@ -110,5 +119,21 @@ func TestServeClosedListener(t *testing.T) {
 func TestCheckInvalidAddress(t *testing.T) {
 	if err := Check(t.Context(), "no-port"); err == nil {
 		t.Error("Check() = nil, want an error")
+	}
+}
+
+func TestGetTooLarge(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("x", maxBody+1)
+	go Serve(t.Context(), l, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, big) }))
+
+	if _, err := Get(t.Context(), l.Addr().String(), "/"); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("Get() = %v, want a size error", err)
+	}
+	if _, err := Get(t.Context(), "no-port", "/"); err == nil {
+		t.Error("Get(no-port) = nil, want an error")
 	}
 }

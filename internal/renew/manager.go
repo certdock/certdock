@@ -11,6 +11,7 @@ import (
 	"github.com/certdock/certdock/internal/docker"
 	"github.com/certdock/certdock/internal/labels"
 	"github.com/certdock/certdock/internal/metrics"
+	"github.com/certdock/certdock/internal/status"
 )
 
 // RenewTimeout limits one renewal: loading the files, getting the
@@ -52,6 +53,9 @@ type Target struct {
 type Manager struct {
 	// Metrics records renewals and failures. It may be nil.
 	Metrics *metrics.Metrics
+
+	// Status records the next renewal and failures. It may be nil.
+	Status *status.Board
 
 	issuer   Issuer
 	store    Store
@@ -97,6 +101,7 @@ func (m *Manager) Start(ctx context.Context, t Target, notBefore, notAfter time.
 	log := m.logFor(t)
 	if !t.Config.Renew {
 		m.Stop(t.ID)
+		m.Status.Scheduled(t.ID, time.Time{})
 		log.Info("renewal is off (step.renew=false)")
 		return
 	}
@@ -157,7 +162,9 @@ func (m *Manager) run(ctx, reloadCtx context.Context, log *slog.Logger, t Target
 	failures := 0
 
 	for {
-		log.Info("next renewal scheduled", "in", wait.Round(time.Second), "at", time.Now().Add(wait), "expires", notAfter)
+		at := time.Now().Add(wait)
+		m.Status.Scheduled(t.ID, at)
+		log.Info("next renewal scheduled", "in", wait.Round(time.Second), "at", at, "expires", notAfter)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -174,9 +181,11 @@ func (m *Manager) run(ctx, reloadCtx context.Context, log *slog.Logger, t Target
 			failures++
 			m.Metrics.Failed(metrics.OpRenew)
 			wait = Backoff(failures)
+			m.Status.RenewFailed(t.ID, err)
 			log.Error("renewal failed", "error", err, "attempt", failures, "retry_in", wait)
 			continue
 		}
+		m.Status.Renewed(t.ID, b.NotAfter)
 		log.Info("certificate renewed", "expires", b.NotAfter)
 
 		// Record the new expiry before the reload, so that the start event
@@ -247,6 +256,7 @@ func (m *Manager) reload(ctx context.Context, log *slog.Logger, t Target) {
 	log.Info("reloading container", "reload", r.String())
 	if err := m.reloader.Reload(ctx, t.ID, r); err != nil {
 		m.Metrics.Failed(metrics.OpReload)
+		m.Status.ReloadFailed(t.ID, "reload", err)
 		log.Error("reload failed", "reload", r.String(), "error", err)
 	}
 }

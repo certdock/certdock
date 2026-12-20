@@ -18,6 +18,7 @@ import (
 	"github.com/certdock/certdock/internal/certs"
 	"github.com/certdock/certdock/internal/labels"
 	"github.com/certdock/certdock/internal/metrics"
+	"github.com/certdock/certdock/internal/status"
 )
 
 // lifetime of the fake certificates. Without jitter, they are renewed
@@ -697,6 +698,53 @@ func TestManagerMetrics(t *testing.T) {
 			if !strings.Contains(rec.Body.String(), want) {
 				t.Errorf("metrics do not contain %q", want)
 			}
+		}
+	})
+}
+
+func TestManagerStatus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv()
+		e.issuer.renewErrs = []error{errors.New("CA unavailable")}
+		e.reloader.err = errors.New("no such container")
+		board := status.New()
+		e.m.Status = board
+		ctx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); e.m.Wait() }()
+
+		target := testTarget()
+		item := func() status.Item {
+			t.Helper()
+			items := board.Snapshot()
+			if len(items) != 1 {
+				t.Fatalf("status = %+v", items)
+			}
+			return items[0]
+		}
+		board.Certificate(target.ID, target.Container, target.Config, e.start.Add(lifetime), true)
+		e.startTarget(ctx, target)
+		synctest.Wait()
+		if it := item(); !it.NextRenewal.Equal(e.start.Add(20 * time.Minute)) {
+			t.Errorf("next renewal = %v, want in 20m", it.NextRenewal)
+		}
+
+		advance(20 * time.Minute)
+		if it := item(); it.State != status.StateFailing || it.Error != "renew: CA unavailable" || it.Failures != 1 ||
+			!it.NextRenewal.Equal(e.start.Add(20*time.Minute+30*time.Second)) {
+			t.Errorf("after a failed renewal: %+v", it)
+		}
+
+		advance(30 * time.Second)
+		renewedAt := e.start.Add(20*time.Minute + 30*time.Second)
+		if it := item(); it.State != status.StateOK || it.Failures != 0 || it.Error != "reload: no such container" ||
+			!it.Expires.Equal(renewedAt.Add(lifetime)) || !it.NextRenewal.Equal(renewedAt.Add(20*time.Minute)) {
+			t.Errorf("after a renewal with a failed reload: %+v", it)
+		}
+
+		target.Config.Renew = false
+		e.m.Start(ctx, target, e.start, e.start.Add(lifetime))
+		if it := item(); !it.NextRenewal.IsZero() {
+			t.Errorf("next renewal with step.renew=false = %v, want none", it.NextRenewal)
 		}
 	})
 }

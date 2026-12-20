@@ -20,6 +20,7 @@ import (
 	"github.com/certdock/certdock/internal/labels"
 	"github.com/certdock/certdock/internal/metrics"
 	"github.com/certdock/certdock/internal/renew"
+	"github.com/certdock/certdock/internal/status"
 )
 
 var (
@@ -268,38 +269,50 @@ func TestHandleErrors(t *testing.T) {
 		wantReload int
 		wantStart  bool
 		wantFailed string
+		wantError  string
 	}{
 		{
 			name:  "check fails",
 			store: &fakeStore{checkErr: errors.New("permission denied")}, issuer: &fakeIssuer{}, reloader: &fakeReloader{},
 			action: docker.ActionSync, wantLog: "cannot check certificate files", wantFailed: "issue",
+			wantError: "check: permission denied",
 		},
 		{
 			name:  "issue fails",
 			store: &fakeStore{status: missing}, issuer: &fakeIssuer{err: errors.New("dns name not allowed")}, reloader: &fakeReloader{},
 			action: docker.ActionSync, wantLog: "cannot issue certificate", wantFailed: "issue",
+			wantError: "issue: dns name not allowed",
 		},
 		{
 			name:  "write fails",
 			store: &fakeStore{status: missing, writeErr: errors.New("disk full")}, issuer: &fakeIssuer{}, reloader: &fakeReloader{},
 			action: docker.ActionSync, wantLog: "cannot write certificate files", wantWrites: 1, wantFailed: "issue",
+			wantError: "write: disk full",
 		},
 		{
 			name:  "restart fails",
 			store: &fakeStore{status: missing}, issuer: &fakeIssuer{}, reloader: &fakeReloader{err: errors.New("no such container")},
 			action: docker.ActionStart, wantLog: "restart failed", wantWrites: 1, wantReload: 1, wantStart: true, wantFailed: "reload",
+			wantError: "restart: no such container",
 		},
 		{
 			name:  "reload fails",
 			store: &fakeStore{status: invalid}, issuer: &fakeIssuer{}, reloader: &fakeReloader{err: errors.New("exit code 1")},
 			action: docker.ActionSync, wantLog: "reload failed", wantWrites: 1, wantReload: 1, wantStart: true, wantFailed: "reload",
+			wantError: "reload: exit code 1",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d, logs := newTest(tt.store, tt.issuer, tt.reloader)
 			d.Metrics = metrics.New()
+			d.Status = status.New()
 			retry := d.Handle(context.Background(), docker.Event{Action: tt.action, ID: "c1", Time: t0, Labels: testLabels(nil)})
+			if items := d.Status.Snapshot(); len(items) != 1 || items[0].Error != tt.wantError {
+				t.Errorf("status = %+v, want error %q", items, tt.wantError)
+			} else if wantState := tt.wantFailed == "issue"; (items[0].State == status.StateFailing) != wantState {
+				t.Errorf("status state = %s, want failing: %v", items[0].State, wantState)
+			}
 			if want := tt.wantFailed == "issue"; retry != want {
 				t.Errorf("Handle() = %v, want %v", retry, want)
 			}
@@ -654,5 +667,45 @@ func TestExpiryMetric(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStatusBoard(t *testing.T) {
+	d, _ := newTest(&fakeStore{status: valid}, &fakeIssuer{}, &fakeReloader{})
+	d.Status = status.New()
+	state := func() status.State {
+		t.Helper()
+		items := d.Status.Snapshot()
+		if len(items) == 0 {
+			return ""
+		}
+		if len(items) > 1 || items[0].Container != "app-1" || items[0].Name != "app.example.internal" {
+			t.Fatalf("status = %+v", items)
+		}
+		return items[0].State
+	}
+
+	for _, step := range []struct {
+		action docker.Action
+		want   status.State
+	}{
+		{docker.ActionCreate, status.StateCreated}, {docker.ActionStart, status.StateOK},
+		{docker.ActionDie, status.StateStopped}, {docker.ActionSync, status.StateOK}, {docker.ActionDestroy, ""},
+	} {
+		d.Handle(t.Context(), docker.Event{Action: step.action, ID: "c1", Name: "app-1", Labels: testLabels(nil)})
+		if got := state(); got != step.want {
+			t.Errorf("after %s: state = %q, want %q", step.action, got, step.want)
+		}
+	}
+
+	for _, l := range []map[string]string{
+		testLabels(map[string]string{labels.KeyDuration: "1s"}),
+		testLabels(map[string]string{labels.KeyReload: "exec:nginx -s reload"}),
+	} {
+		d.Handle(t.Context(), docker.Event{Action: docker.ActionStart, ID: "c1", Name: "app-1", Labels: l})
+		items := d.Status.Snapshot()
+		if got := state(); got != status.StateSkipped || !strings.HasPrefix(items[0].Error, "labels: ") {
+			t.Errorf("invalid labels %v: status = %+v", l, items)
+		}
 	}
 }
