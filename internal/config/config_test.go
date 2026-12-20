@@ -73,6 +73,16 @@ func TestLoad(t *testing.T) {
 			},
 		},
 		{
+			name:   "enable projects",
+			change: map[string]string{EnvDomain: "example.internal", EnvEnableProjects: "media, infra", EnvProjects: "media,infra,games"},
+			want: Config{
+				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
+				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
+				CertDir: "/certs", LogLevel: "info", LogFormat: "json", Listen: ":9310", Domain: "example.internal",
+				Projects: []string{"media", "infra", "games"}, EnableProjects: []string{"media", "infra"},
+			},
+		},
+		{
 			name:   "exec not allowed",
 			change: map[string]string{EnvAllowExec: "false"},
 			want: Config{
@@ -120,6 +130,9 @@ func TestLoadInvalid(t *testing.T) {
 		{"listen port 0", map[string]string{EnvListen: ":0"}, []string{"CERTDOCK_LISTEN must be"}},
 		{"domain with a leading dot", map[string]string{EnvDomain: ".example.internal"}, []string{`CERTDOCK_DOMAIN: ".example.internal" is not a valid DNS name`}},
 		{"domain is an IP", map[string]string{EnvDomain: "192.0.2.10"}, []string{"CERTDOCK_DOMAIN: ", "is an IP address"}},
+		{"enable projects without domain", map[string]string{EnvEnableProjects: "media"}, []string{"CERTDOCK_ENABLE_PROJECTS needs CERTDOCK_DOMAIN"}},
+		{"enable project outside projects", map[string]string{EnvDomain: "example.internal", EnvEnableProjects: "media,games", EnvProjects: "media"},
+			[]string{`CERTDOCK_ENABLE_PROJECTS: project "games" is not in CERTDOCK_PROJECTS`}},
 		{"bad allow exec", map[string]string{EnvAllowExec: "yes"}, []string{`CERTDOCK_ALLOW_EXEC must be true or false, got "yes"`}},
 	}
 	for _, tt := range tests {
@@ -310,7 +323,8 @@ func TestPassword(t *testing.T) {
 }
 
 func TestLabelOptions(t *testing.T) {
-	if got := (Config{Domain: "example.internal"}).LabelOptions(); got.Domain != "example.internal" {
+	got := (Config{Domain: "example.internal", EnableProjects: []string{"media"}}).LabelOptions()
+	if got.Domain != "example.internal" || len(got.EnableProjects) != 1 || got.EnableProjects[0] != "media" {
 		t.Errorf("LabelOptions() = %+v", got)
 	}
 }

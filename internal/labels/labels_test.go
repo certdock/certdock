@@ -428,3 +428,45 @@ func TestCheckDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestEnabled(t *testing.T) {
+	opts := Options{Domain: "example.internal", EnableProjects: []string{"media"}}
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{"step.enable=true", map[string]string{KeyEnable: "true"}, true},
+		{"step.enable=true in another project", map[string]string{KeyEnable: "true", KeyComposeProject: "infra"}, true},
+		{"enabled project", map[string]string{KeyComposeProject: "media"}, true},
+		{"opted out", map[string]string{KeyEnable: "false", KeyComposeProject: "media"}, false},
+		{"other value opts out", map[string]string{KeyEnable: "no", KeyComposeProject: "media"}, false},
+		{"other project", map[string]string{KeyComposeProject: "infra"}, false},
+		{"not from Compose", map[string]string{}, false},
+		{"one-off container", map[string]string{KeyComposeProject: "media", KeyComposeOneOff: "True"}, false},
+		{"one-off container with step.enable", map[string]string{KeyEnable: "true", KeyComposeProject: "media", KeyComposeOneOff: "True"}, true},
+		{"not a one-off container", map[string]string{KeyComposeProject: "media", KeyComposeOneOff: "False"}, true},
+	}
+	for _, tt := range tests {
+		if got := Enabled(tt.labels, opts); got != tt.want {
+			t.Errorf("%s: Enabled() = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if Enabled(map[string]string{KeyComposeProject: "media"}, Options{}) {
+		t.Error("Enabled() without EnableProjects = true for a project container")
+	}
+}
+
+func TestParseEnabledProject(t *testing.T) {
+	opts := Options{Domain: "example.internal", EnableProjects: []string{"media"}}
+	got, err := Parse(map[string]string{KeyComposeProject: "media", KeyComposeService: "jellyfin", KeyFormat: "p12"}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "jellyfin.example.internal" || !got.Renew || len(got.Formats) != 1 {
+		t.Errorf("Parse() = %+v", got)
+	}
+	if _, err := Parse(map[string]string{KeyEnable: "false", KeyComposeProject: "media", KeyComposeService: "db"}, opts); !errors.Is(err, ErrNotEnabled) {
+		t.Errorf("Parse() of an opted-out container = %v, want ErrNotEnabled", err)
+	}
+}

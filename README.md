@@ -285,6 +285,47 @@ service name and still need `step.name`. If you set `step.sans`, include the
 default name. The CA policy must allow the names (see
 [Limit the names](#limit-the-names)).
 
+### Whole projects
+
+To manage every service of a Compose project without `step.enable`, list the
+project in `CERTDOCK_ENABLE_PROJECTS` (for example `media`), together with
+`CERTDOCK_DOMAIN`. The project name is the folder name of its `compose.yaml`,
+or its `name:`.
+
+Each service still needs the volume: Docker cannot add a mount to a running
+container. A YAML anchor keeps shared labels in one place:
+
+```yaml
+name: media
+
+x-certdock: &certdock
+  step.reload: none
+
+services:
+  jellyfin:
+    image: jellyfin/jellyfin
+    labels:
+      <<: *certdock         # name: jellyfin.example.internal
+      step.format: p12
+    volumes:
+      - /srv/certdock/certs/jellyfin.example.internal:/var/run/autocert.step.sm:ro
+  web:
+    image: nginx:alpine
+    labels:
+      <<: *certdock         # name: web.example.internal
+    volumes:
+      - /srv/certdock/certs/web.example.internal:/var/run/autocert.step.sm:ro
+  redis:
+    image: redis:8
+    labels:
+      step.enable: "false"  # no certificate
+```
+
+Every service gets a certificate and one restart after the first one, so opt
+out the services that do not use TLS with `step.enable: "false"`. Containers
+of `docker compose run` are not managed unless they have `step.enable:
+"true"`. Do not list the project of certdock itself.
+
 ### Other file formats
 
 certdock always writes `site.crt`, `site.key` and `root.crt`. Some apps want
@@ -384,6 +425,7 @@ Set these in `.env`, next to `compose.yaml`:
 | `CERTDOCK_PROXY_NETWORK` | | Docker network of the reverse proxy that forwards challenges. Only with `compose.acme.yaml`. |
 | `CERTDOCK_PROJECTS` | all | Manage only these Compose projects, separated by commas. |
 | `CERTDOCK_DOMAIN` | | Domain for default names: a service without `step.name` gets `<service>.<domain>`. See [Default names](#default-names). |
+| `CERTDOCK_ENABLE_PROJECTS` | | Manage every container of these Compose projects without `step.enable`, separated by commas. Needs `CERTDOCK_DOMAIN`. See [Whole projects](#whole-projects). |
 | `CERT_DIR` | `/srv/certdock/certs` | Host folder for the certificates. See [Keep the keys in memory](#keep-the-keys-in-memory). |
 | `SECRETS_DIR` | `./secrets` | Host folder with `root_ca.pem` and, for JWK, `certdock_password`. |
 | `CERTDOCK_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
@@ -566,7 +608,7 @@ each container.
 | `invalid labels, skipping container` | The error lists each problem. |
 | `cannot reach the CA, trying again` | The CA is not running yet, or `CERTDOCK_CA_URL` (or `CERTDOCK_ACME_DIRECTORY`) has a wrong name or port. certdock tries again every 5 seconds. |
 | `http-01 challenge failed` | The CA could not get the challenge from port 80 of the name. Check the DNS record, the reverse proxy and `CERTDOCK_PROXY_NETWORK`. The error includes the CA's reason. |
-| The log does not mention the container | `step.enable` is not `"true"`, or `CERTDOCK_PROJECTS` excludes its project. |
+| The log does not mention the container | `step.enable` is not `"true"` and its project is not in `CERTDOCK_ENABLE_PROJECTS`, or `CERTDOCK_PROJECTS` excludes its project. |
 | `cannot reach Docker` | Usually `DOCKER_GID` is wrong. Compare it with `stat -c %g /var/run/docker.sock`, and see `docker compose logs socket-proxy`. |
 | The app cannot read the key | It does not run as root. Set `step.owner`. |
 | `openssl s_client -cert site.crt` is rejected | It sends only the first certificate of the file. Add `-cert_chain site.crt`. |

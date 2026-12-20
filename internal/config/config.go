@@ -24,10 +24,12 @@ const (
 	EnvCertDir      = "CERTDOCK_CERT_DIR"
 	EnvProjects     = "CERTDOCK_PROJECTS"
 	EnvDomain       = "CERTDOCK_DOMAIN"
-	EnvLogLevel     = "CERTDOCK_LOG_LEVEL"
-	EnvLogFormat    = "CERTDOCK_LOG_FORMAT"
-	EnvAllowExec    = "CERTDOCK_ALLOW_EXEC"
-	EnvListen       = "CERTDOCK_LISTEN"
+
+	EnvEnableProjects = "CERTDOCK_ENABLE_PROJECTS"
+	EnvLogLevel       = "CERTDOCK_LOG_LEVEL"
+	EnvLogFormat      = "CERTDOCK_LOG_FORMAT"
+	EnvAllowExec      = "CERTDOCK_ALLOW_EXEC"
+	EnvListen         = "CERTDOCK_LISTEN"
 
 	EnvACMEDirectory = "CERTDOCK_ACME_DIRECTORY"
 	EnvACMEListen    = "CERTDOCK_ACME_LISTEN"
@@ -55,10 +57,12 @@ type Config struct {
 	CertDir      string   // base folder for certificate folders
 	Projects     []string // if set, manage only these Compose projects
 	Domain       string   // if set, the default name is <Compose service>.<Domain>
-	LogLevel     string   // debug, info, warn or error
-	LogFormat    string   // json or text
-	AllowExec    bool     // allow step.reload=exec:; off by default
-	Listen       string   // host:port of the health check and metrics, or ListenOff
+
+	EnableProjects []string // Compose projects whose containers are managed without step.enable
+	LogLevel       string   // debug, info, warn or error
+	LogFormat      string   // json or text
+	AllowExec      bool     // allow step.reload=exec:; off by default
+	Listen         string   // host:port of the health check and metrics, or ListenOff
 
 	ACMEDirectory string // ACME directory URL; if set, certdock uses ACME, not JWK
 	ACMEListen    string // host:port of the http-01 challenge server (ACME only)
@@ -93,9 +97,11 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		CertDir:      strings.TrimSpace(getenv(EnvCertDir)),
 		Projects:     splitList(getenv(EnvProjects)),
 		Domain:       strings.ToLower(strings.TrimSpace(getenv(EnvDomain))),
-		LogLevel:     strings.ToLower(strings.TrimSpace(getenv(EnvLogLevel))),
-		LogFormat:    strings.ToLower(strings.TrimSpace(getenv(EnvLogFormat))),
-		Listen:       strings.TrimSpace(getenv(EnvListen)),
+
+		EnableProjects: splitList(getenv(EnvEnableProjects)),
+		LogLevel:       strings.ToLower(strings.TrimSpace(getenv(EnvLogLevel))),
+		LogFormat:      strings.ToLower(strings.TrimSpace(getenv(EnvLogFormat))),
+		Listen:         strings.TrimSpace(getenv(EnvListen)),
 
 		ACMEDirectory: strings.TrimSpace(getenv(EnvACMEDirectory)),
 		ACMEListen:    strings.TrimSpace(getenv(EnvACMEListen)),
@@ -173,6 +179,16 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", EnvDomain, err))
 		}
 	}
+	if len(cfg.EnableProjects) > 0 && cfg.Domain == "" {
+		errs = append(errs, fmt.Errorf("%s needs %s: containers without step.name get their name from it", EnvEnableProjects, EnvDomain))
+	}
+	if len(cfg.Projects) > 0 {
+		for _, p := range cfg.EnableProjects {
+			if !slices.Contains(cfg.Projects, p) {
+				errs = append(errs, fmt.Errorf("%s: project %q is not in %s", EnvEnableProjects, p, EnvProjects))
+			}
+		}
+	}
 	if !slices.Contains(logLevels, cfg.LogLevel) {
 		errs = append(errs, fmt.Errorf("%s must be one of %s, got %q", EnvLogLevel, strings.Join(logLevels, ", "), cfg.LogLevel))
 	}
@@ -189,7 +205,7 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 // LabelOptions returns the settings that change how container labels are
 // read.
 func (c Config) LabelOptions() labels.Options {
-	return labels.Options{Domain: c.Domain}
+	return labels.Options{Domain: c.Domain, EnableProjects: c.EnableProjects}
 }
 
 // Password reads the provisioner password from PasswordFile. A trailing

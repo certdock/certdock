@@ -20,7 +20,7 @@ import (
 )
 
 // LabelProject is the label that Docker Compose sets to the project name.
-const LabelProject = "com.docker.compose.project"
+const LabelProject = labels.KeyComposeProject
 
 // DefaultRetryDelay is the wait before reconnecting after the event stream
 // fails.
@@ -61,8 +61,13 @@ type API interface {
 	Events(ctx context.Context, options client.EventsListOptions) client.EventsResult
 }
 
-// Watcher reports containers with step.enable=true.
+// Watcher reports the containers that certdock manages: those with
+// step.enable=true, and those of the projects in Labels.EnableProjects.
 type Watcher struct {
+	// Labels decides which containers are managed, with labels.Enabled.
+	// Set it before Run.
+	Labels labels.Options
+
 	api        API
 	projects   []string
 	log        *slog.Logger
@@ -123,12 +128,12 @@ func (w *Watcher) watch(ctx context.Context, handle func(Event)) error {
 	// Open the event stream before listing. A container that starts between
 	// the two calls is then reported by the stream instead of being missed.
 	stream := w.api.Events(ctx, client.EventsListOptions{
-		Filters: managedFilter().
+		Filters: w.managedFilter().
 			Add("type", "container").
 			Add("event", string(ActionCreate), string(ActionStart), string(ActionDie), string(ActionDestroy)),
 	})
 
-	list, err := w.api.ContainerList(ctx, client.ContainerListOptions{Filters: managedFilter()})
+	list, err := w.api.ContainerList(ctx, client.ContainerListOptions{Filters: w.managedFilter()})
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
 	}
@@ -174,8 +179,11 @@ func (w *Watcher) reportGone(handle func(Event), running []container.Summary) {
 	}
 }
 
-// report calls handle if the container's project is managed.
+// report calls handle if the container is managed.
 func (w *Watcher) report(handle func(Event), ev Event) {
+	if !labels.Enabled(ev.Labels, w.Labels) {
+		return
+	}
 	if len(w.projects) > 0 && !slices.Contains(w.projects, ev.Labels[LabelProject]) {
 		w.log.Debug("skipping container outside CERTDOCK_PROJECTS",
 			"container", ev.Name, "project", ev.Labels[LabelProject])
@@ -189,9 +197,14 @@ func (w *Watcher) report(handle func(Event), ev Event) {
 	handle(ev)
 }
 
-// managedFilter matches containers with step.enable=true. It is valid for
-// both the container list and the event stream.
-func managedFilter() client.Filters {
+// managedFilter is the part of the filter that Docker applies, for both the
+// container list and the event stream. Docker combines label filters with
+// AND, so it cannot match "step.enable=true or one of these projects": with
+// EnableProjects, report does all the filtering.
+func (w *Watcher) managedFilter() client.Filters {
+	if len(w.Labels.EnableProjects) > 0 {
+		return client.Filters{}
+	}
 	return client.Filters{}.Add("label", labels.KeyEnable+"=true")
 }
 

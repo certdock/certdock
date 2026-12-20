@@ -28,8 +28,11 @@ const (
 
 	KeyReloadUser = "step.reload.user"
 
-	// KeyComposeService is set by Docker Compose to the service name.
+	// Labels that Docker Compose sets: the project and service name, and
+	// "True" on one-off containers of "docker compose run".
+	KeyComposeProject = "com.docker.compose.project"
 	KeyComposeService = "com.docker.compose.service"
+	KeyComposeOneOff  = "com.docker.compose.oneoff"
 )
 
 // Format is an extra file format, written next to the three standard files.
@@ -58,7 +61,7 @@ const (
 )
 
 // ErrNotEnabled means certdock must not manage this container.
-var ErrNotEnabled = errors.New("labels: step.enable is not true")
+var ErrNotEnabled = errors.New("labels: step.enable is not true and the project is not enabled")
 
 // Owner is the numeric owner of the certificate files.
 type Owner struct {
@@ -124,12 +127,33 @@ type Options struct {
 	// Domain, if set, gives containers without step.name the name
 	// <Compose service>.<Domain>. If it is empty, step.name is required.
 	Domain string
+
+	// EnableProjects lists Compose projects whose containers are managed
+	// without step.enable. step.enable=false opts a container out.
+	EnableProjects []string
+}
+
+// Enabled reports whether certdock manages a container with these labels:
+// step.enable is "true", or the container belongs to one of
+// opts.EnableProjects and has no step.enable label. One-off containers of
+// "docker compose run" are only managed with step.enable=true.
+func Enabled(labels map[string]string, opts Options) bool {
+	switch labels[KeyEnable] {
+	case "true":
+		return true
+	case "":
+		project := labels[KeyComposeProject]
+		return project != "" && slices.Contains(opts.EnableProjects, project) &&
+			!strings.EqualFold(labels[KeyComposeOneOff], "true")
+	default:
+		return false
+	}
 }
 
 // Parse reads the labels of one container. If any label is not valid,
 // it returns one error that lists all the problems.
 func Parse(labels map[string]string, opts Options) (Config, error) {
-	if labels[KeyEnable] != "true" {
+	if !Enabled(labels, opts) {
 		return Config{}, ErrNotEnabled
 	}
 

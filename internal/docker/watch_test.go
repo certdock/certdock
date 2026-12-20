@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
+
+	"github.com/certdock/certdock/internal/labels"
 )
 
 // fakeStream is one event stream that a test controls.
@@ -348,5 +351,56 @@ func TestContainerName(t *testing.T) {
 		if got := containerName(tt.names); got != tt.want {
 			t.Errorf("containerName(%v) = %q, want %q", tt.names, got, tt.want)
 		}
+	}
+}
+
+func TestRunEnableProjects(t *testing.T) {
+	plain := func(id, name, project string, extra map[string]string) container.Summary {
+		l := map[string]string{LabelProject: project}
+		maps.Copy(l, extra)
+		return container.Summary{ID: id, Names: []string{"/" + name}, Labels: l}
+	}
+	stream := newFakeStream()
+	api := &fakeAPI{
+		lists: []listResult{{items: []container.Summary{
+			plain("id1", "media-web-1", "media", nil),
+			plain("id2", "media-db-1", "media", map[string]string{"step.enable": "false"}),
+			plain("id3", "games-x-1", "games", nil),
+			summary("id4", "labeled", ""),
+		}}},
+		streams: []*fakeStream{stream},
+	}
+	w := NewWatcher(api, nil, discard())
+	w.Labels = labels.Options{Domain: "example.internal", EnableProjects: []string{"media"}}
+	got, _ := start(t, w)
+
+	for _, want := range []string{"id1", "id4"} {
+		if ev := next(t, got); ev.ID != want {
+			t.Errorf("got %s, want %s", ev.ID, want)
+		}
+	}
+	none(t, got)
+
+	// Events of containers that are not managed are dropped by the watcher.
+	other := message(events.ActionStart, "id5", "games-y-1", "games")
+	delete(other.Actor.Attributes, "step.enable")
+	stream.msgs <- other
+	managed := message(events.ActionDie, "id1", "media-web-1", "media")
+	delete(managed.Actor.Attributes, "step.enable")
+	stream.msgs <- managed
+	if ev := next(t, got); ev.ID != "id1" || ev.Action != ActionDie {
+		t.Errorf("got %s %s, want die of id1", ev.Action, ev.ID)
+	}
+	none(t, got)
+
+	// Docker cannot combine "step.enable=true or project" in one filter, so
+	// the watcher asks for all containers.
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if _, ok := api.eventOpts[0].Filters["label"]; ok {
+		t.Errorf("event filter = %v, want no label filter", api.eventOpts[0].Filters)
+	}
+	if len(api.listOpts[0].Filters) != 0 {
+		t.Errorf("list filter = %v, want none", api.listOpts[0].Filters)
 	}
 }

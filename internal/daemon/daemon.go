@@ -236,6 +236,11 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
 	}
 
 	cfg, err := labels.Parse(ev.Labels, d.Labels)
+	if errors.Is(err, labels.ErrNotEnabled) {
+		// The watcher reports only managed containers. Ignore others.
+		log.Debug("container is not managed")
+		return false
+	}
 	if err == nil && cfg.Reload.Kind == labels.ReloadExec && !d.AllowExec {
 		err = errExecOff
 	}

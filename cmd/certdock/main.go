@@ -180,6 +180,8 @@ Settings (environment variables):
   CERTDOCK_ACME_DIRECTORY (run, issue; use ACME instead of CERTDOCK_PROVISIONER
   and CERTDOCK_PASSWORD_FILE), CERTDOCK_ACME_LISTEN (default :8080)
   CERTDOCK_DOMAIN (run, watch; default step.name = <Compose service>.<domain>)
+  CERTDOCK_ENABLE_PROJECTS (run, watch; manage all containers of these Compose
+  projects without step.enable; needs CERTDOCK_DOMAIN)
   CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL, CERTDOCK_LOG_FORMAT (json or text)
   CERTDOCK_LISTEN (address of /healthz, /metrics and /status, default :9310,
   or off)
@@ -249,6 +251,7 @@ func runDaemon(args []string) error {
 		attrs = append(attrs, "provisioner", cfg.Provisioner)
 	}
 	attrs = append(attrs, "cert_dir", cfg.CertDir, "docker", cli.DaemonHost(), "projects", cfg.Projects, "domain", cfg.Domain,
+		"enable_projects", cfg.EnableProjects,
 		"allow_exec", cfg.AllowExec, "listen", cfg.Listen)
 	log.Info("certdock started", attrs...)
 	if cfg.AllowExec {
@@ -269,6 +272,7 @@ func runDaemon(args []string) error {
 	d.Metrics = m
 	d.Status = board
 	watcher := docker.NewWatcher(cli, cfg.Projects, log)
+	watcher.Labels = cfg.LabelOptions()
 
 	var httpServer sync.WaitGroup
 	if listener != nil {
@@ -420,9 +424,11 @@ func watch(args []string, out io.Writer) error {
 		return err
 	}
 	defer cli.Close()
-	log.Info("watching docker", "host", cli.DaemonHost(), "projects", cfg.Projects)
+	log.Info("watching docker", "host", cli.DaemonHost(), "projects", cfg.Projects, "enable_projects", cfg.EnableProjects)
 
-	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {
+	watcher := docker.NewWatcher(cli, cfg.Projects, log)
+	watcher.Labels = cfg.LabelOptions()
+	watcher.Run(ctx, func(ev docker.Event) {
 		fmt.Fprintln(out, describe(ev, cfg.LabelOptions(), time.Now()))
 	})
 	return nil

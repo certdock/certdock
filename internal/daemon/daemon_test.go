@@ -726,3 +726,24 @@ func TestHandleDefaultName(t *testing.T) {
 		t.Errorf("with a domain: issues = %q, want %q", issuer.calls, want)
 	}
 }
+
+func TestHandleNotManaged(t *testing.T) {
+	issuer := &fakeIssuer{}
+	store := &fakeStore{status: missing}
+	d, logs := newTest(store, issuer, &fakeReloader{})
+	d.Labels = labels.Options{Domain: "example.internal", EnableProjects: []string{"media"}}
+
+	l := map[string]string{labels.KeyComposeProject: "media", labels.KeyComposeService: "db", labels.KeyEnable: "false"}
+	if d.Handle(t.Context(), docker.Event{Action: docker.ActionStart, ID: "c1", Labels: l}) {
+		t.Error("Handle() = true, want no retry")
+	}
+	if len(store.checked) != 0 || strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("checks = %q, logs:\n%s", store.checked, logs)
+	}
+
+	delete(l, labels.KeyEnable)
+	d.Handle(t.Context(), docker.Event{Action: docker.ActionStart, ID: "c1", Labels: l})
+	if want := []string{"issue db.example.internal db.example.internal 0s"}; !slices.Equal(issuer.calls, want) {
+		t.Errorf("issues = %q, want %q", issuer.calls, want)
+	}
+}

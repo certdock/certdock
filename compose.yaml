@@ -48,6 +48,7 @@ services:
       CERTDOCK_CERT_DIR: /certs
       CERTDOCK_PROJECTS: ${CERTDOCK_PROJECTS:-}
       CERTDOCK_DOMAIN: ${CERTDOCK_DOMAIN:-}
+      CERTDOCK_ENABLE_PROJECTS: ${CERTDOCK_ENABLE_PROJECTS:-}
       CERTDOCK_LOG_LEVEL: ${CERTDOCK_LOG_LEVEL:-info}
       CERTDOCK_LOG_FORMAT: ${CERTDOCK_LOG_FORMAT:-json}
       # /healthz, /metrics and /status. The port is not published: to scrape
