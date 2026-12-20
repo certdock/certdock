@@ -248,10 +248,11 @@ renewal, and a container that mounts a single file keeps the old one.
 | `step.sans` | the name | All names of the certificate, separated by commas: DNS names or IP addresses. Must include `step.name`. |
 | `step.duration` | set by the CA | Lifetime, from `5m` to `24h`. |
 | `step.owner` | `0:0` | Owner of the files as `uid:gid`. Numbers only. |
-| `step.mode` | `0644`, key `0600` | Mode of all three files, for example `0640`. |
+| `step.mode` | `0644`, key `0600` | Mode of all files, for example `0640`. |
 | `step.renew` | `"true"` | `"false"` to get a certificate once and not renew it. |
 | `step.reload` | `restart` | What to do after a renewal. See below. |
 | `step.reload.user` | user of the container | User that runs an `exec:` command. |
+| `step.format` | | Extra files for apps that need another format: `p12`, `combined`, or both separated by a comma. See below. |
 
 If a label is not valid, certdock logs one error that lists every problem and
 skips the container. Docker cannot change the labels of an existing container:
@@ -261,6 +262,38 @@ run `docker compose up -d` after you edit them.
 numeric IDs. Otherwise it cannot read the files: the folder has mode `0700`
 and the key `0600`. To find the IDs, run
 `docker run --rm --entrypoint id <image>`.
+
+### Other file formats
+
+certdock always writes `site.crt`, `site.key` and `root.crt`. Some apps want
+the certificate in another form:
+
+| `step.format` | File | Content |
+|---|---|---|
+| `p12` | `site.p12` | Key, certificate and intermediate as PKCS#12 with an empty password, for example for Jellyfin. |
+| `combined` | `site.pem` | Certificate and intermediate, then the key, in one file, for example for HAProxy. |
+
+Both files contain the key, so they get the mode of `site.key`. When you
+remove a format, certdock deletes its file.
+
+**Jellyfin** reads its certificate only at start, so keep the default reload,
+`restart`:
+
+```yaml
+services:
+  jellyfin:
+    image: jellyfin/jellyfin
+    labels:
+      step.enable: "true"
+      step.name: jellyfin.example.internal
+      step.format: p12
+    volumes:
+      - /srv/certdock/certs/jellyfin.example.internal:/var/run/autocert.step.sm:ro
+```
+
+Then, in Jellyfin's Dashboard under Networking, turn on HTTPS and set the
+certificate path to `/var/run/autocert.step.sm/site.p12`, with no password.
+If you run Jellyfin with `user:`, set `step.owner` to the same IDs.
 
 ### Reload after a renewal
 

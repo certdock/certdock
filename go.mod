@@ -8,6 +8,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/smallstep/certificates v0.31.0
 	golang.org/x/crypto v0.61.0
+	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (

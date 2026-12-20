@@ -24,8 +24,18 @@ const (
 	KeyMode     = "step.mode"
 	KeyRenew    = "step.renew"
 	KeyReload   = "step.reload"
+	KeyFormat   = "step.format"
 
 	KeyReloadUser = "step.reload.user"
+)
+
+// Format is an extra file format, written next to the three standard files.
+type Format string
+
+// The formats.
+const (
+	FormatP12      Format = "p12"      // site.p12: key and chain in PKCS#12, empty password
+	FormatCombined Format = "combined" // site.pem: key, then the chain
 )
 
 // knownKeys is the set of labels certdock understands. Parse rejects any
@@ -34,7 +44,7 @@ const (
 var knownKeys = map[string]bool{
 	KeyEnable: true, KeyName: true, KeySANs: true, KeyDuration: true,
 	KeyOwner: true, KeyMode: true, KeyRenew: true, KeyReload: true,
-	KeyReloadUser: true,
+	KeyReloadUser: true, KeyFormat: true,
 }
 
 // Duration limits. These are the step-ca defaults for a provisioner.
@@ -103,6 +113,7 @@ type Config struct {
 	Mode     os.FileMode   // 0 means use the default modes
 	Renew    bool          // renew the certificate before it expires
 	Reload   Reload        // what to do after a new certificate is written
+	Formats  []Format      // extra files, sorted; nil means none
 }
 
 // Parse reads the labels of one container. If any label is not valid,
@@ -196,10 +207,36 @@ func Parse(labels map[string]string) (Config, error) {
 		}
 	}
 
+	if raw := labels[KeyFormat]; raw != "" {
+		f, err := parseFormats(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", KeyFormat, err))
+		} else {
+			cfg.Formats = f
+		}
+	}
+
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, fmt.Errorf("labels: %w", err)
 	}
 	return cfg, nil
+}
+
+// parseFormats reads a comma-separated list of formats.
+func parseFormats(raw string) ([]Format, error) {
+	var out []Format
+	for part := range strings.SplitSeq(raw, ",") {
+		switch f := Format(strings.TrimSpace(part)); f {
+		case FormatP12, FormatCombined:
+			if !slices.Contains(out, f) {
+				out = append(out, f)
+			}
+		default:
+			return nil, fmt.Errorf("unknown format %q (want %s or %s)", f, FormatP12, FormatCombined)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 func parseDuration(raw string) (time.Duration, error) {

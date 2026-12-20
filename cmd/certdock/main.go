@@ -312,7 +312,8 @@ func issue(args []string, out io.Writer) error {
 	sans := fs.String("sans", "", "comma-separated SANs; must include the name, like step.sans")
 	duration := fs.String("duration", "", "certificate lifetime, for example 1h (5m to 24h), like step.duration")
 	owner := fs.String("owner", "", "numeric uid:gid of the files, like step.owner")
-	mode := fs.String("mode", "", "octal file mode of all three files, like step.mode")
+	mode := fs.String("mode", "", "octal file mode of all files, like step.mode")
+	format := fs.String("format", "", "extra files: p12, combined or both (comma-separated), like step.format")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -329,6 +330,7 @@ func issue(args []string, out io.Writer) error {
 		labels.KeyDuration: *duration,
 		labels.KeyOwner:    *owner,
 		labels.KeyMode:     *mode,
+		labels.KeyFormat:   *format,
 	} {
 		if value != "" {
 			l[key] = value
@@ -360,7 +362,7 @@ func issue(args []string, out io.Writer) error {
 	}
 
 	store := certs.Store{Dir: cfg.CertDir}
-	if err := store.Write(lc.Name, b, certs.FileOptions{Mode: lc.Mode, Owner: lc.Owner}); err != nil {
+	if err := store.Write(lc.Name, b, certs.FileOptions{Mode: lc.Mode, Owner: lc.Owner, Formats: lc.Formats}); err != nil {
 		return err
 	}
 
@@ -368,7 +370,11 @@ func issue(args []string, out io.Writer) error {
 	if err != nil {
 		dir = store.Path(lc.Name)
 	}
-	fmt.Fprintf(out, "Wrote %s, %s and %s to %s\n", certs.CertFile, certs.KeyFile, certs.RootFile, dir)
+	written := []string{certs.CertFile, certs.KeyFile, certs.RootFile}
+	for _, f := range lc.Formats {
+		written = append(written, certs.FormatFile(f))
+	}
+	fmt.Fprintf(out, "Wrote %s and %s to %s\n", strings.Join(written[:len(written)-1], ", "), written[len(written)-1], dir)
 	fmt.Fprintf(out, "  Name:        %s\n", lc.Name)
 	fmt.Fprintf(out, "  SANs:        %s\n", strings.Join(lc.SANs, ", "))
 	fmt.Fprintf(out, "  Valid until: %s (%s)\n",

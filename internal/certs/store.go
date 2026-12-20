@@ -2,9 +2,12 @@ package certs
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/certdock/certdock/internal/labels"
 )
@@ -28,6 +31,9 @@ const (
 type FileOptions struct {
 	Mode  os.FileMode   // 0: DefaultCertMode for certificates, DefaultKeyMode for the key
 	Owner *labels.Owner // nil: keep the owner of the certdock process
+	// Formats lists the extra files to write. Extra files of other formats
+	// are removed, so that no stale copy of an old key stays behind.
+	Formats []labels.Format
 }
 
 // Store writes certificate bundles under one base folder, one subfolder per
@@ -66,15 +72,32 @@ func (s Store) Write(name string, b *Bundle, opts FileOptions) error {
 		certMode, keyMode = opts.Mode, opts.Mode
 	}
 
-	files := []struct {
+	for _, f := range opts.Formats {
+		if FormatFile(f) == "" {
+			return fmt.Errorf("write %s: unknown format %q", name, f)
+		}
+	}
+
+	type file struct {
 		name string
 		data []byte
 		mode os.FileMode
-	}{
-		{RootFile, b.Root, certMode},
-		{KeyFile, b.Key, keyMode},
-		{CertFile, b.Cert, certMode},
 	}
+	files := []file{{RootFile, b.Root, certMode}, {KeyFile, b.Key, keyMode}}
+	var unwanted []string
+	for _, ff := range formatFiles {
+		if !slices.Contains(opts.Formats, ff.format) {
+			unwanted = append(unwanted, ff.name)
+			continue
+		}
+		data, err := formatData(ff.format, b)
+		if err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+		// Every extra file contains the key.
+		files = append(files, file{ff.name, data, keyMode})
+	}
+	files = append(files, file{CertFile, b.Cert, certMode})
 
 	// Write all temporary files first. If any write fails, nothing is
 	// replaced.
@@ -92,10 +115,15 @@ func (s Store) Write(name string, b *Bundle, opts FileOptions) error {
 		temps = append(temps, t)
 	}
 
-	// Rename in order: root, key, certificate.
+	// Rename in order: root, key, extra files, certificate.
 	for i, f := range files {
 		if err := os.Rename(temps[i], filepath.Join(dir, f.name)); err != nil {
 			return fmt.Errorf("replace %s: %w", filepath.Join(dir, f.name), err)
+		}
+	}
+	for _, n := range unwanted {
+		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", filepath.Join(dir, n), err)
 		}
 	}
 	return nil

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/smallstep/certificates/authority/provisioner"
+
+	"github.com/certdock/certdock/internal/labels"
 )
 
 // State is the result of checking the files of one certificate.
@@ -84,7 +86,8 @@ func (p Provisioner) issuedBy(c *x509.Certificate) (bool, string) {
 const maxBackdate = 2 * time.Minute
 
 // Check reports whether the files in <Dir>/<name>/ can be used as they are:
-// all three files exist, the key matches the certificate, the certificate
+// all three files and the extra files of formats exist, the key matches the
+// certificate, the certificate
 // chains to root and is valid at now, the SANs are exactly sans, root.crt
 // is root, the certificate comes from s.Provisioner (if set), and, if
 // duration is not 0, the certificate lifetime is duration (plus at most
@@ -93,7 +96,7 @@ const maxBackdate = 2 * time.Minute
 //
 // Check returns an error only when the files cannot be read for another
 // reason than not existing, for example a permission error.
-func (s Store) Check(name string, sans []string, duration time.Duration, root []byte, now time.Time) (Status, error) {
+func (s Store) Check(name string, sans []string, duration time.Duration, formats []labels.Format, root []byte, now time.Time) (Status, error) {
 	if err := checkFolderName(name); err != nil {
 		return Status{}, err
 	}
@@ -109,6 +112,16 @@ func (s Store) Check(name string, sans []string, duration time.Duration, root []
 			return Status{}, fmt.Errorf("check %s: %w", name, err)
 		}
 		data[f] = b
+	}
+	for _, ff := range formatFiles {
+		if !slices.Contains(formats, ff.format) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, ff.name)); errors.Is(err, fs.ErrNotExist) {
+			return Status{State: StateMissing, Reason: ff.name + " does not exist"}, nil
+		} else if err != nil {
+			return Status{}, fmt.Errorf("check %s: %w", name, err)
+		}
 	}
 	info, err := os.Stat(filepath.Join(dir, CertFile))
 	if err != nil {

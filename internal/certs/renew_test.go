@@ -162,7 +162,7 @@ func TestRenew(t *testing.T) {
 	if err := store.Write("app.example.internal", got, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Check("app.example.internal", []string{"app.example.internal", "192.0.2.10"}, 3*time.Hour, pki.rootPEM, time.Now())
+	st, err := store.Check("app.example.internal", []string{"app.example.internal", "192.0.2.10"}, 3*time.Hour, nil, pki.rootPEM, time.Now())
 	if err != nil || st.State != StateValid {
 		t.Errorf("Check = %v %q, %v; want valid", st.State, st.Reason, err)
 	}

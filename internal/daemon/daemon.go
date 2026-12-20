@@ -31,7 +31,7 @@ type Issuer interface {
 
 // Store reads and writes certificate files. certs.Store implements it.
 type Store interface {
-	Check(name string, sans []string, duration time.Duration, root []byte, now time.Time) (certs.Status, error)
+	Check(name string, sans []string, duration time.Duration, formats []labels.Format, root []byte, now time.Time) (certs.Status, error)
 	Write(name string, b *certs.Bundle, opts certs.FileOptions) error
 }
 
@@ -291,7 +291,7 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, ev docker.Event, 
 	}
 	defer unlock()
 
-	status, err = d.store.Check(cfg.Name, cfg.SANs, cfg.Duration, d.issuer.Root(), d.now())
+	status, err = d.store.Check(cfg.Name, cfg.SANs, cfg.Duration, cfg.Formats, d.issuer.Root(), d.now())
 	if err != nil {
 		d.Metrics.Failed(metrics.OpIssue)
 		log.Error("cannot check certificate files", "error", err)
@@ -312,7 +312,7 @@ func (d *Daemon) ensure(ctx context.Context, log *slog.Logger, ev docker.Event, 
 		log.Error("cannot issue certificate", "error", err)
 		return status, nil, false
 	}
-	if err := d.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner}); err != nil {
+	if err := d.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner, Formats: cfg.Formats}); err != nil {
 		d.Metrics.Failed(metrics.OpIssue)
 		log.Error("cannot write certificate files", "error", err)
 		return status, nil, false

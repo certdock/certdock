@@ -45,6 +45,7 @@ func TestParseValid(t *testing.T) {
 				KeyMode:     "0640",
 				KeyRenew:    "false",
 				KeyReload:   "signal:SIGHUP",
+				KeyFormat:   "p12, combined,p12",
 			}),
 			want: Config{
 				Name:     "app.example.internal",
@@ -54,6 +55,7 @@ func TestParseValid(t *testing.T) {
 				Mode:     0o640,
 				Renew:    false,
 				Reload:   Reload{Kind: ReloadSignal, Signal: "SIGHUP"},
+				Formats:  []Format{FormatCombined, FormatP12},
 			},
 		},
 		{
@@ -244,6 +246,10 @@ func TestParseInvalid(t *testing.T) {
 		{"name is IP", base(map[string]string{KeyName: "192.0.2.10"}), []string{"step.name", "is an IP address"}},
 		{"name part too long", base(map[string]string{KeyName: strings.Repeat("a", 64) + ".example.internal"}), []string{"step.name", "1 to 63"}},
 		{"name too long", base(map[string]string{KeyName: strings.Repeat("a.", 127) + "aa"}), []string{"step.name", "longer than 253"}},
+
+		// step.format
+		{"format unknown", base(map[string]string{KeyFormat: "pfx"}), []string{"step.format", `unknown format "pfx"`, "p12 or combined"}},
+		{"format empty item", base(map[string]string{KeyFormat: "p12,,combined"}), []string{"step.format", `unknown format ""`}},
 
 		// step.sans
 		{"sans without name", base(map[string]string{KeySANs: "other.example.internal"}), []string{"step.sans", "must include step.name"}},

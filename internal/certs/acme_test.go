@@ -383,7 +383,7 @@ func TestACMEIssue(t *testing.T) {
 	if err := s.Write("app.example.internal", b, FileOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := s.Check("app.example.internal", []string{"app.example.internal", "192.0.2.10"}, 10*time.Minute, i.Root(), time.Now())
+	st, err := s.Check("app.example.internal", []string{"app.example.internal", "192.0.2.10"}, 10*time.Minute, nil, i.Root(), time.Now())
 	if err != nil || st.State != StateValid {
 		t.Errorf("Check = %v %q, %v; want valid", st.State, st.Reason, err)
 	}

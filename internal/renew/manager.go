@@ -230,7 +230,7 @@ func (m *Manager) renew(ctx context.Context, log *slog.Logger, t Target) (*certs
 		return nil, err
 	}
 
-	if err := m.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner}); err != nil {
+	if err := m.store.Write(cfg.Name, b, certs.FileOptions{Mode: cfg.Mode, Owner: cfg.Owner, Formats: cfg.Formats}); err != nil {
 		return nil, err
 	}
 	m.Metrics.SetExpiry(t.ID, cfg.Name, b.NotAfter)

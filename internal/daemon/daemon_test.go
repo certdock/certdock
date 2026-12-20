@@ -50,8 +50,12 @@ type fakeStore struct {
 	checked  []string
 }
 
-func (f *fakeStore) Check(name string, sans []string, duration time.Duration, root []byte, now time.Time) (certs.Status, error) {
-	f.checked = append(f.checked, name+" "+strings.Join(sans, ",")+" "+duration.String()+" "+string(root))
+func (f *fakeStore) Check(name string, sans []string, duration time.Duration, formats []labels.Format, root []byte, now time.Time) (certs.Status, error) {
+	check := name + " " + strings.Join(sans, ",") + " " + duration.String() + " " + string(root)
+	for _, ft := range formats {
+		check += " " + string(ft)
+	}
+	f.checked = append(f.checked, check)
 	return f.status, f.checkErr
 }
 
@@ -236,15 +240,17 @@ func TestHandlePassesSettings(t *testing.T) {
 		"step.duration": "1h",
 		"step.owner":    "999:998",
 		"step.mode":     "0640",
+		"step.format":   "p12,combined",
 	})})
 
-	if want := []string{"app.example.internal app.example.internal,192.0.2.10 1h0m0s root"}; !reflect.DeepEqual(store.checked, want) {
+	if want := []string{"app.example.internal app.example.internal,192.0.2.10 1h0m0s root combined p12"}; !reflect.DeepEqual(store.checked, want) {
 		t.Errorf("Check() called with %v, want %v", store.checked, want)
 	}
 	if want := []string{"issue app.example.internal app.example.internal,192.0.2.10 1h0m0s"}; !reflect.DeepEqual(issuer.calls, want) {
 		t.Errorf("Issue() called with %v, want %v", issuer.calls, want)
 	}
-	want := certs.FileOptions{Mode: 0o640, Owner: &labels.Owner{UID: 999, GID: 998}}
+	want := certs.FileOptions{Mode: 0o640, Owner: &labels.Owner{UID: 999, GID: 998},
+		Formats: []labels.Format{labels.FormatCombined, labels.FormatP12}}
 	if len(store.writes) != 1 || !reflect.DeepEqual(store.writes[0], want) {
 		t.Errorf("Write() options = %+v, want %+v", store.writes, want)
 	}

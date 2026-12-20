@@ -81,7 +81,7 @@ func TestCheck(t *testing.T) {
 				tt.edit(s.Path(name))
 			}
 
-			got, err := s.Check(name, tt.sans, 0, tt.root, now)
+			got, err := s.Check(name, tt.sans, 0, nil, tt.root, now)
 			if err != nil {
 				t.Fatalf("Check() error = %v", err)
 			}
@@ -111,7 +111,7 @@ func TestCheckErrors(t *testing.T) {
 	b := p.bundle(t)
 
 	t.Run("bad name", func(t *testing.T) {
-		if _, err := (Store{Dir: t.TempDir()}).Check("../x", nil, 0, p.rootPEM, time.Now()); err == nil {
+		if _, err := (Store{Dir: t.TempDir()}).Check("../x", nil, 0, nil, p.rootPEM, time.Now()); err == nil {
 			t.Error("Check() error = nil, want a name error")
 		}
 	})
@@ -127,7 +127,7 @@ func TestCheckErrors(t *testing.T) {
 		if err := os.Chmod(filepath.Join(s.Path("app.example.internal"), KeyFile), 0); err != nil {
 			t.Fatal(err)
 		}
-		_, err := s.Check("app.example.internal", []string{"app.example.internal"}, 0, p.rootPEM, time.Now())
+		_, err := s.Check("app.example.internal", []string{"app.example.internal"}, 0, nil, p.rootPEM, time.Now())
 		if err == nil || !strings.Contains(err.Error(), "permission denied") {
 			t.Errorf("Check() error = %v, want permission denied", err)
 		}
@@ -139,7 +139,7 @@ func TestCheckErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(s.Path("app.example.internal"), RootFile), []byte("x"))
-		_, err := s.Check("app.example.internal", []string{"app.example.internal"}, 0, []byte("x"), time.Now())
+		_, err := s.Check("app.example.internal", []string{"app.example.internal"}, 0, nil, []byte("x"), time.Now())
 		if err == nil {
 			t.Error("Check() error = nil, want an error")
 		}
@@ -191,7 +191,7 @@ func TestCheckDuration(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := s.Check(name, []string{name}, tt.duration, p.rootPEM, now)
+			got, err := s.Check(name, []string{name}, tt.duration, nil, p.rootPEM, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -279,7 +279,7 @@ func TestCheckProvisioner(t *testing.T) {
 			if err := s.Write(name, p.bundleWithExtensions(t, name, tt.exts...), FileOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			got, err := s.Check(name, []string{name}, 0, p.rootPEM, time.Now())
+			got, err := s.Check(name, []string{name}, 0, nil, p.rootPEM, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
