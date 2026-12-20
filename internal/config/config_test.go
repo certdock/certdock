@@ -64,6 +64,15 @@ func TestLoad(t *testing.T) {
 			},
 		},
 		{
+			name:   "domain",
+			change: map[string]string{EnvDomain: " Example.Internal "},
+			want: Config{
+				CAURL: "https://ca.example.internal:9443", Root: "/run/secrets/root_ca.pem",
+				Provisioner: "certdock", PasswordFile: "/run/secrets/certdock_password",
+				CertDir: "/certs", LogLevel: "info", LogFormat: "json", Listen: ":9310", Domain: "example.internal",
+			},
+		},
+		{
 			name:   "exec not allowed",
 			change: map[string]string{EnvAllowExec: "false"},
 			want: Config{
@@ -109,6 +118,8 @@ func TestLoadInvalid(t *testing.T) {
 		{"listen without port", map[string]string{EnvListen: "127.0.0.1"}, []string{`CERTDOCK_LISTEN must be host:port, :port or off, got "127.0.0.1"`}},
 		{"listen port too large", map[string]string{EnvListen: ":70000"}, []string{"CERTDOCK_LISTEN must be"}},
 		{"listen port 0", map[string]string{EnvListen: ":0"}, []string{"CERTDOCK_LISTEN must be"}},
+		{"domain with a leading dot", map[string]string{EnvDomain: ".example.internal"}, []string{`CERTDOCK_DOMAIN: ".example.internal" is not a valid DNS name`}},
+		{"domain is an IP", map[string]string{EnvDomain: "192.0.2.10"}, []string{"CERTDOCK_DOMAIN: ", "is an IP address"}},
 		{"bad allow exec", map[string]string{EnvAllowExec: "yes"}, []string{`CERTDOCK_ALLOW_EXEC must be true or false, got "yes"`}},
 	}
 	for _, tt := range tests {
@@ -296,4 +307,10 @@ func TestPassword(t *testing.T) {
 			t.Error("Password() error = nil, want an error")
 		}
 	})
+}
+
+func TestLabelOptions(t *testing.T) {
+	if got := (Config{Domain: "example.internal"}).LabelOptions(); got.Domain != "example.internal" {
+		t.Errorf("LabelOptions() = %+v", got)
+	}
 }

@@ -64,6 +64,10 @@ type Daemon struct {
 	// that label are skipped, before any call to the CA.
 	AllowExec bool
 
+	// Labels are the settings that change how labels are read, such as the
+	// domain of default names.
+	Labels labels.Options
+
 	// Metrics records certificates and failures. It may be nil.
 	Metrics *metrics.Metrics
 
@@ -231,7 +235,7 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
 		return false
 	}
 
-	cfg, err := labels.Parse(ev.Labels)
+	cfg, err := labels.Parse(ev.Labels, d.Labels)
 	if err == nil && cfg.Reload.Kind == labels.ReloadExec && !d.AllowExec {
 		err = errExecOff
 	}

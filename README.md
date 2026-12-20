@@ -220,8 +220,9 @@ reach the disk, unless the swap is encrypted or turned off (`swapon --show`).
 
 ## Use it with your services
 
-Every managed service needs the two required labels and the volume. Mount the
-folder with the name from `step.name`, read-only:
+Every managed service needs `step.enable`, a name (`step.name`, or a
+[default name](#default-names)) and the volume. Mount the folder with the
+name of the certificate, read-only:
 
 ```yaml
 volumes:
@@ -244,7 +245,7 @@ renewal, and a container that mounts a single file keeps the old one.
 | Label | Default | Meaning |
 |---|---|---|
 | `step.enable` | | `"true"` to manage the container. Required. |
-| `step.name` | | Common name of the certificate and name of its folder. A DNS name in lower case. Required. |
+| `step.name` | `<service>.<CERTDOCK_DOMAIN>` | Common name of the certificate and name of its folder. A DNS name in lower case. Required, unless `CERTDOCK_DOMAIN` is set. See below. |
 | `step.sans` | the name | All names of the certificate, separated by commas: DNS names or IP addresses. Must include `step.name`. |
 | `step.duration` | set by the CA | Lifetime, from `5m` to `24h`. |
 | `step.owner` | `0:0` | Owner of the files as `uid:gid`. Numbers only. |
@@ -262,6 +263,27 @@ run `docker compose up -d` after you edit them.
 numeric IDs. Otherwise it cannot read the files: the folder has mode `0700`
 and the key `0600`. To find the IDs, run
 `docker run --rm --entrypoint id <image>`.
+
+### Default names
+
+Set `CERTDOCK_DOMAIN` in `.env`, for example to `example.internal`. Then a
+Compose service without `step.name` gets the name `<service>.example.internal`:
+
+```yaml
+services:
+  jellyfin:
+    labels:
+      step.enable: "true"   # name: jellyfin.example.internal
+    volumes:
+      - /srv/certdock/certs/jellyfin.example.internal:/var/run/autocert.step.sm:ro
+```
+
+`step.name` still wins when it is set. The service name is used in lower case.
+A service name that is not a valid DNS name, such as `my_app`, is an invalid
+label: set `step.name` for it. Containers started without Compose have no
+service name and still need `step.name`. If you set `step.sans`, include the
+default name. The CA policy must allow the names (see
+[Limit the names](#limit-the-names)).
 
 ### Other file formats
 
@@ -361,6 +383,7 @@ Set these in `.env`, next to `compose.yaml`:
 | `CERTDOCK_ACME_DIRECTORY` | | ACME directory URL of step-ca. Only with `compose.acme.yaml`. See [Use ACME](#use-acme). |
 | `CERTDOCK_PROXY_NETWORK` | | Docker network of the reverse proxy that forwards challenges. Only with `compose.acme.yaml`. |
 | `CERTDOCK_PROJECTS` | all | Manage only these Compose projects, separated by commas. |
+| `CERTDOCK_DOMAIN` | | Domain for default names: a service without `step.name` gets `<service>.<domain>`. See [Default names](#default-names). |
 | `CERT_DIR` | `/srv/certdock/certs` | Host folder for the certificates. See [Keep the keys in memory](#keep-the-keys-in-memory). |
 | `SECRETS_DIR` | `./secrets` | Host folder with `root_ca.pem` and, for JWK, `certdock_password`. |
 | `CERTDOCK_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |

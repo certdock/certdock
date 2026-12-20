@@ -27,6 +27,9 @@ const (
 	KeyFormat   = "step.format"
 
 	KeyReloadUser = "step.reload.user"
+
+	// KeyComposeService is set by Docker Compose to the service name.
+	KeyComposeService = "com.docker.compose.service"
 )
 
 // Format is an extra file format, written next to the three standard files.
@@ -116,9 +119,16 @@ type Config struct {
 	Formats  []Format      // extra files, sorted; nil means none
 }
 
+// Options are the daemon settings that change how labels are read.
+type Options struct {
+	// Domain, if set, gives containers without step.name the name
+	// <Compose service>.<Domain>. If it is empty, step.name is required.
+	Domain string
+}
+
 // Parse reads the labels of one container. If any label is not valid,
 // it returns one error that lists all the problems.
-func Parse(labels map[string]string) (Config, error) {
+func Parse(labels map[string]string, opts Options) (Config, error) {
 	if labels[KeyEnable] != "true" {
 		return Config{}, ErrNotEnabled
 	}
@@ -134,10 +144,19 @@ func Parse(labels map[string]string) (Config, error) {
 	}
 
 	cfg.Name = strings.TrimSpace(labels[KeyName])
-	if cfg.Name == "" {
+	switch {
+	case cfg.Name != "":
+		if err := checkDNSName(cfg.Name); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", KeyName, err))
+		}
+	case opts.Domain == "":
 		errs = append(errs, fmt.Errorf("%s is required", KeyName))
-	} else if err := checkDNSName(cfg.Name); err != nil {
-		errs = append(errs, fmt.Errorf("%s: %w", KeyName, err))
+	default:
+		name, err := defaultName(labels[KeyComposeService], opts.Domain)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		cfg.Name = name
 	}
 
 	if raw := labels[KeySANs]; raw != "" {
@@ -361,6 +380,27 @@ func parseSANs(raw, name string) ([]string, error) {
 // step.name is also a folder name, so this check also blocks "/", "..",
 // and other path tricks: only a-z, 0-9, "-" and "." can pass.
 // Lower case is required so that one host cannot get two folders.
+// defaultName returns <service>.<domain>, the name of a container without
+// step.name. DNS names are not case-sensitive, so the service name is
+// lowercased.
+func defaultName(service, domain string) (string, error) {
+	service = strings.ToLower(strings.TrimSpace(service))
+	if service == "" {
+		return "", fmt.Errorf("%s is required: the container is not a Compose service, so it has no default name", KeyName)
+	}
+	name := service + "." + domain
+	if err := checkDNSName(name); err != nil {
+		return "", fmt.Errorf("%s is required: the default name from the Compose service %q is not valid: %w", KeyName, service, err)
+	}
+	return name, nil
+}
+
+// CheckDomain returns an error if domain cannot be the end of a DNS name,
+// with the same rules as step.name.
+func CheckDomain(domain string) error {
+	return checkDNSName(domain)
+}
+
 func checkDNSName(s string) error {
 	if len(s) > 253 {
 		return fmt.Errorf("%q is longer than 253 characters", s)

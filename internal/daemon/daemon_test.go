@@ -709,3 +709,20 @@ func TestStatusBoard(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleDefaultName(t *testing.T) {
+	issuer := &fakeIssuer{}
+	d, logs := newTest(&fakeStore{status: missing}, issuer, &fakeReloader{})
+	l := map[string]string{labels.KeyEnable: "true", labels.KeyComposeService: "web"}
+
+	d.Handle(t.Context(), docker.Event{Action: docker.ActionStart, ID: "c1", Name: "app-web-1", Labels: l})
+	if len(issuer.calls) != 0 || !strings.Contains(logs.String(), "step.name is required") {
+		t.Errorf("without a domain: issues = %q, logs:\n%s", issuer.calls, logs)
+	}
+
+	d.Labels = labels.Options{Domain: "example.internal"}
+	d.Handle(t.Context(), docker.Event{Action: docker.ActionStart, ID: "c1", Name: "app-web-1", Labels: l})
+	if want := []string{"issue web.example.internal web.example.internal 0s"}; !slices.Equal(issuer.calls, want) {
+		t.Errorf("with a domain: issues = %q, want %q", issuer.calls, want)
+	}
+}

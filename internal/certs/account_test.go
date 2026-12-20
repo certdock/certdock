@@ -126,7 +126,7 @@ func TestLoadAccountKeyInvalid(t *testing.T) {
 
 // The account folder must never be a valid certificate folder name.
 func TestAccountDirIsNotAName(t *testing.T) {
-	_, err := labels.Parse(map[string]string{labels.KeyEnable: "true", labels.KeyName: accountDir})
+	_, err := labels.Parse(map[string]string{labels.KeyEnable: "true", labels.KeyName: accountDir}, labels.Options{})
 	if err == nil {
 		t.Errorf("labels.Parse accepted step.name=%q", accountDir)
 	}

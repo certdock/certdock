@@ -195,7 +195,7 @@ func TestParseValid(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Parse(tt.labels)
+			got, err := Parse(tt.labels, Options{})
 			if err != nil {
 				t.Fatalf("Parse() error = %v", err)
 			}
@@ -220,7 +220,7 @@ func TestParseNotEnabled(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Parse(tt.labels)
+			_, err := Parse(tt.labels, Options{})
 			if !errors.Is(err, ErrNotEnabled) {
 				t.Errorf("Parse() error = %v, want ErrNotEnabled", err)
 			}
@@ -307,7 +307,7 @@ func TestParseInvalid(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Parse(tt.labels)
+			got, err := Parse(tt.labels, Options{})
 			if err == nil {
 				t.Fatalf("Parse() = %+v, want an error", got)
 			}
@@ -328,9 +328,9 @@ func TestParseInvalid(t *testing.T) {
 
 func TestParseErrorIsStable(t *testing.T) {
 	labels := base(map[string]string{"step.b": "x", "step.a": "x", "step.c": "x"})
-	_, first := Parse(labels)
+	_, first := Parse(labels, Options{})
 	for range 20 {
-		_, err := Parse(labels)
+		_, err := Parse(labels, Options{})
 		if err.Error() != first.Error() {
 			t.Fatalf("error changed between calls:\n%v\n---\n%v", first, err)
 		}
@@ -359,6 +359,72 @@ func TestReloadString(t *testing.T) {
 		// The string form parses back to the same value.
 		if back, err := parseReload(tt.want); err != nil || back.String() != tt.want {
 			t.Errorf("parseReload(%q) = %+v, %v", tt.want, back, err)
+		}
+	}
+}
+
+func TestParseDefaultName(t *testing.T) {
+	opts := Options{Domain: "example.internal"}
+	tests := []struct {
+		name    string
+		labels  map[string]string
+		want    string   // Name; "" means an error
+		sans    []string // SANs, if Name is set
+		wantErr string
+	}{
+		{name: "from the service", labels: map[string]string{KeyEnable: "true", KeyComposeService: "jellyfin"},
+			want: "jellyfin.example.internal", sans: []string{"jellyfin.example.internal"}},
+		{name: "service is lowercased", labels: map[string]string{KeyEnable: "true", KeyComposeService: " Web "},
+			want: "web.example.internal", sans: []string{"web.example.internal"}},
+		{name: "step.name wins", labels: map[string]string{KeyEnable: "true", KeyName: "tv.example.internal", KeyComposeService: "jellyfin"},
+			want: "tv.example.internal", sans: []string{"tv.example.internal"}},
+		{name: "sans with the default name", labels: map[string]string{
+			KeyEnable: "true", KeyComposeService: "web", KeySANs: "web.example.internal,192.0.2.10"},
+			want: "web.example.internal", sans: []string{"web.example.internal", "192.0.2.10"}},
+		{name: "sans without the default name", labels: map[string]string{
+			KeyEnable: "true", KeyComposeService: "web", KeySANs: "www.example.internal"},
+			wantErr: "must include"},
+		{name: "not from Compose", labels: map[string]string{KeyEnable: "true"},
+			wantErr: "step.name is required: the container is not a Compose service"},
+		{name: "service with an underscore", labels: map[string]string{KeyEnable: "true", KeyComposeService: "my_app"},
+			wantErr: `step.name is required: the default name from the Compose service "my_app" is not valid: "my_app.example.internal" is not a valid DNS name`},
+		{name: "invalid step.name is not replaced", labels: map[string]string{KeyEnable: "true", KeyName: "Bad", KeyComposeService: "web"},
+			wantErr: `step.name: "Bad"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Parse(tt.labels, opts)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Parse() = %+v, %v, want an error with %q", got, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if got.Name != tt.want || !reflect.DeepEqual(got.SANs, tt.sans) {
+				t.Errorf("Parse() name = %q, SANs = %v, want %q, %v", got.Name, got.SANs, tt.want, tt.sans)
+			}
+		})
+	}
+
+	// Without a domain, the service name is not used.
+	if _, err := Parse(map[string]string{KeyEnable: "true", KeyComposeService: "web"}, Options{}); err == nil ||
+		err.Error() != "labels: step.name is required" {
+		t.Errorf("Parse() without a domain = %v, want step.name is required", err)
+	}
+}
+
+func TestCheckDomain(t *testing.T) {
+	for _, ok := range []string{"example.internal", "lab", "a-b.example"} {
+		if err := CheckDomain(ok); err != nil {
+			t.Errorf("CheckDomain(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range []string{".example.internal", "example.internal.", "Example.internal", "192.0.2.10", "a_b.internal"} {
+		if err := CheckDomain(bad); err == nil {
+			t.Errorf("CheckDomain(%q) = nil, want an error", bad)
 		}
 	}
 }

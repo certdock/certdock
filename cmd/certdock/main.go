@@ -179,6 +179,7 @@ Settings (environment variables):
   CERTDOCK_PASSWORD_FILE, CERTDOCK_CERT_DIR (run, issue)
   CERTDOCK_ACME_DIRECTORY (run, issue; use ACME instead of CERTDOCK_PROVISIONER
   and CERTDOCK_PASSWORD_FILE), CERTDOCK_ACME_LISTEN (default :8080)
+  CERTDOCK_DOMAIN (run, watch; default step.name = <Compose service>.<domain>)
   CERTDOCK_PROJECTS, CERTDOCK_LOG_LEVEL, CERTDOCK_LOG_FORMAT (json or text)
   CERTDOCK_LISTEN (address of /healthz, /metrics and /status, default :9310,
   or off)
@@ -247,7 +248,7 @@ func runDaemon(args []string) error {
 	} else {
 		attrs = append(attrs, "provisioner", cfg.Provisioner)
 	}
-	attrs = append(attrs, "cert_dir", cfg.CertDir, "docker", cli.DaemonHost(), "projects", cfg.Projects,
+	attrs = append(attrs, "cert_dir", cfg.CertDir, "docker", cli.DaemonHost(), "projects", cfg.Projects, "domain", cfg.Domain,
 		"allow_exec", cfg.AllowExec, "listen", cfg.Listen)
 	log.Info("certdock started", attrs...)
 	if cfg.AllowExec {
@@ -264,6 +265,7 @@ func runDaemon(args []string) error {
 	renewals.Status = board
 	d := daemon.New(issuer, store, reloader, renewals, locks, log)
 	d.AllowExec = cfg.AllowExec
+	d.Labels = cfg.LabelOptions()
 	d.Metrics = m
 	d.Status = board
 	watcher := docker.NewWatcher(cli, cfg.Projects, log)
@@ -345,7 +347,7 @@ func issue(args []string, out io.Writer) error {
 			l[key] = value
 		}
 	}
-	lc, err := labels.Parse(l)
+	lc, err := labels.Parse(l, labels.Options{})
 	if err != nil {
 		return err
 	}
@@ -421,7 +423,7 @@ func watch(args []string, out io.Writer) error {
 	log.Info("watching docker", "host", cli.DaemonHost(), "projects", cfg.Projects)
 
 	docker.NewWatcher(cli, cfg.Projects, log).Run(ctx, func(ev docker.Event) {
-		fmt.Fprintln(out, describe(ev, time.Now()))
+		fmt.Fprintln(out, describe(ev, cfg.LabelOptions(), time.Now()))
 	})
 	return nil
 }
@@ -453,7 +455,7 @@ func healthcheck(args []string) error {
 
 // describe returns one line for a watch event: the time, the action, the
 // container and either its parsed settings or why its labels are invalid.
-func describe(ev docker.Event, now time.Time) string {
+func describe(ev docker.Event, opts labels.Options, now time.Time) string {
 	id := ev.ID
 	if len(id) > 12 {
 		id = id[:12]
@@ -463,7 +465,7 @@ func describe(ev docker.Event, now time.Time) string {
 	if ev.Action == docker.ActionDie || ev.Action == docker.ActionDestroy {
 		return head
 	}
-	c, err := labels.Parse(ev.Labels)
+	c, err := labels.Parse(ev.Labels, opts)
 	if err != nil {
 		msg := strings.TrimPrefix(err.Error(), "labels: ")
 		return head + "  INVALID: " + strings.ReplaceAll(msg, "\n", "; ")

@@ -29,6 +29,7 @@ import (
 	"github.com/certdock/certdock/internal/certs"
 	"github.com/certdock/certdock/internal/config"
 	"github.com/certdock/certdock/internal/docker"
+	"github.com/certdock/certdock/internal/labels"
 )
 
 func TestDescribe(t *testing.T) {
@@ -36,6 +37,7 @@ func TestDescribe(t *testing.T) {
 	tests := []struct {
 		name string
 		ev   docker.Event
+		opts labels.Options
 		want string
 	}{
 		{
@@ -60,6 +62,14 @@ func TestDescribe(t *testing.T) {
 			want: "16:04:05 create  bad-1 (abc)  INVALID: step.duration: must be from 5m0s to 24h0m0s, got \"48h\"; step.mode: must be an octal mode from 0001 to 0777, got \"999\"",
 		},
 		{
+			name: "default name",
+			ev: docker.Event{Action: docker.ActionStart, ID: "abc", Name: "media-jellyfin-1", Labels: map[string]string{
+				"step.enable": "true", "com.docker.compose.service": "jellyfin",
+			}},
+			opts: labels.Options{Domain: "example.internal"},
+			want: "16:04:05 start   media-jellyfin-1 (abc)  name=jellyfin.example.internal sans=jellyfin.example.internal duration=default renew=true reload=restart",
+		},
+		{
 			name: "destroy",
 			ev:   docker.Event{Action: docker.ActionDestroy, ID: "abc", Name: "web-1"},
 			want: "16:04:05 destroy web-1 (abc)",
@@ -67,7 +77,7 @@ func TestDescribe(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := describe(tt.ev, now)
+			got := describe(tt.ev, tt.opts, now)
 			if got != tt.want {
 				t.Errorf("describe() =\n  %s\nwant\n  %s", got, tt.want)
 			}

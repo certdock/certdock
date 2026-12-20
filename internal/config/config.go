@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/certdock/certdock/internal/labels"
 )
 
 // Environment variable names.
@@ -21,6 +23,7 @@ const (
 	EnvPasswordFile = "CERTDOCK_PASSWORD_FILE" //nolint:gosec // the name of a variable, not a password
 	EnvCertDir      = "CERTDOCK_CERT_DIR"
 	EnvProjects     = "CERTDOCK_PROJECTS"
+	EnvDomain       = "CERTDOCK_DOMAIN"
 	EnvLogLevel     = "CERTDOCK_LOG_LEVEL"
 	EnvLogFormat    = "CERTDOCK_LOG_FORMAT"
 	EnvAllowExec    = "CERTDOCK_ALLOW_EXEC"
@@ -51,6 +54,7 @@ type Config struct {
 	PasswordFile string   // path of the file that holds the provisioner password
 	CertDir      string   // base folder for certificate folders
 	Projects     []string // if set, manage only these Compose projects
+	Domain       string   // if set, the default name is <Compose service>.<Domain>
 	LogLevel     string   // debug, info, warn or error
 	LogFormat    string   // json or text
 	AllowExec    bool     // allow step.reload=exec:; off by default
@@ -88,6 +92,7 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		PasswordFile: strings.TrimSpace(getenv(EnvPasswordFile)),
 		CertDir:      strings.TrimSpace(getenv(EnvCertDir)),
 		Projects:     splitList(getenv(EnvProjects)),
+		Domain:       strings.ToLower(strings.TrimSpace(getenv(EnvDomain))),
 		LogLevel:     strings.ToLower(strings.TrimSpace(getenv(EnvLogLevel))),
 		LogFormat:    strings.ToLower(strings.TrimSpace(getenv(EnvLogFormat))),
 		Listen:       strings.TrimSpace(getenv(EnvListen)),
@@ -163,6 +168,11 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 			errs = append(errs, fmt.Errorf("%s and %s must use different ports, both use %d", EnvACMEListen, EnvListen, p))
 		}
 	}
+	if cfg.Domain != "" {
+		if err := labels.CheckDomain(cfg.Domain); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", EnvDomain, err))
+		}
+	}
 	if !slices.Contains(logLevels, cfg.LogLevel) {
 		errs = append(errs, fmt.Errorf("%s must be one of %s, got %q", EnvLogLevel, strings.Join(logLevels, ", "), cfg.LogLevel))
 	}
@@ -174,6 +184,12 @@ func load(getenv func(string) string, requireCA bool) (Config, error) {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil
+}
+
+// LabelOptions returns the settings that change how container labels are
+// read.
+func (c Config) LabelOptions() labels.Options {
+	return labels.Options{Domain: c.Domain}
 }
 
 // Password reads the provisioner password from PasswordFile. A trailing
