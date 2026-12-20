@@ -21,6 +21,12 @@ import (
 // IssueTimeout limits getting one certificate from the CA.
 const IssueTimeout = time.Minute
 
+// RestartDelay is how long after a start event a container is restarted
+// once. Right after the start, a container's entrypoint script may still run
+// as PID 1 and ignore the stop signal; Docker then waits its stop timeout
+// (10 s) and kills the container.
+const RestartDelay = 2 * time.Second
+
 // errExecOff is the error for a step.reload=exec: label while exec is off.
 var errExecOff = errors.New("step.reload=exec: is turned off (CERTDOCK_ALLOW_EXEC=false); use signal: or restart")
 
@@ -81,7 +87,9 @@ type Daemon struct {
 	locks    *certs.Locks
 	log      *slog.Logger
 	now      func() time.Time
-	handle   func(ctx context.Context, ev docker.Event) (retry bool) // Handle; replaced in tests
+
+	restartDelay time.Duration                                           // RestartDelay; replaced in tests
+	handle       func(ctx context.Context, ev docker.Event) (retry bool) // Handle; replaced in tests
 
 	// queues holds the queue of each container that is being handled, by
 	// container ID. One goroutine per container works through its queue.
@@ -109,6 +117,7 @@ func New(issuer Issuer, store Store, reloader Reloader, renewer Renewer, locks *
 	d := &Daemon{
 		issuer: issuer, store: store, reloader: reloader, renewer: renewer, locks: locks, log: log,
 		now:            time.Now,
+		restartDelay:   RestartDelay,
 		queues:         map[string]*queue{},
 		issuedOnCreate: map[string]bool{},
 	}
@@ -217,6 +226,7 @@ func (d *Daemon) Wait() {
 //   - A created container is not running yet. Its renewal starts with its
 //     start event.
 func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
+	received := time.Now()
 	log := d.log.With("container", ev.Name, "id", shortID(ev.ID), "event", string(ev.Action))
 
 	switch ev.Action {
@@ -271,7 +281,7 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
 		d.renewer.Start(ctx, target, status.NotBefore, status.NotAfter)
 		if d.takeIssuedOnCreate(ev.ID) {
 			log.Info("certificate was issued while the container was starting, restarting it once")
-			d.restart(ctx, log, ev.ID)
+			d.restartOnce(ctx, log, ev, received)
 		}
 		return false
 	}
@@ -280,7 +290,7 @@ func (d *Daemon) Handle(ctx context.Context, ev docker.Event) (retry bool) {
 	switch {
 	case ev.Action == docker.ActionStart || status.State == certs.StateMissing:
 		log.Info("container started without a certificate, restarting it")
-		d.restart(ctx, log, ev.ID)
+		d.restartOnce(ctx, log, ev, received)
 	default:
 		if cfg.Reload.Kind == labels.ReloadNone {
 			return false
@@ -361,6 +371,52 @@ func (d *Daemon) takeIssuedOnCreate(id string) bool {
 	issued := d.issuedOnCreate[id]
 	delete(d.issuedOnCreate, id)
 	return issued
+}
+
+// restartOnce restarts the container of ev. After a start event, it first
+// waits until restartDelay after received. It does not restart the
+// container if a newer event of the container arrives while it waits: that
+// event decides, and a stopped container must not be started again.
+func (d *Daemon) restartOnce(ctx context.Context, log *slog.Logger, ev docker.Event, received time.Time) {
+	if ev.Action == docker.ActionStart && !d.waitAfterStart(ctx, ev.ID, received) {
+		log.Info("container changed while waiting to restart it, not restarting")
+		return
+	}
+	d.restart(ctx, log, ev.ID)
+}
+
+// waitAfterStart waits until restartDelay after since. It returns false if
+// ctx ends or another event of container id is queued.
+func (d *Daemon) waitAfterStart(ctx context.Context, id string, since time.Time) bool {
+	wait := d.restartDelay - time.Since(since)
+	if wait <= 0 {
+		return true
+	}
+	d.qmu.Lock()
+	q := d.queues[id]
+	d.qmu.Unlock()
+	var wake chan struct{} // stays nil, so never ready, if Handle was called without Dispatch
+	if q != nil {
+		wake = q.wake
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return true
+		case <-wake:
+			d.qmu.Lock()
+			queued := len(q.events) > 0
+			d.qmu.Unlock()
+			if queued {
+				return false
+			}
+		}
+	}
 }
 
 func (d *Daemon) restart(ctx context.Context, log *slog.Logger, id string) {

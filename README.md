@@ -374,10 +374,19 @@ you start it again.
 
 certdock gets the certificate when Docker creates the container. The container
 may start before the files exist, so certdock restarts it once after its first
-start. This happens only when there was no valid certificate yet.
+start. This happens only when there was no valid certificate yet, for example
+for a new service, or for all services after a reboot when the keys are kept
+in memory.
 
-**Databases: get the certificate before the first start.** A restart while a
-database sets up its files can damage them. With a valid certificate in place,
+certdock waits 2 seconds after the start before it restarts the container.
+Right after the start, many images still run a setup script that ignores the
+stop signal, so Docker would wait 10 seconds and then kill the container. If
+the container stops during the wait, certdock does not restart it.
+
+**Databases: get the certificate before the first start.** A database that
+sets up its files on its first start can take longer than 2 seconds and
+ignores the stop signal meanwhile; a restart then kills it and can damage the
+files. With a valid certificate in place,
 there is no restart. Use the same values as in the labels:
 
 ```sh

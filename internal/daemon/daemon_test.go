@@ -107,6 +107,7 @@ func newTest(store *fakeStore, issuer *fakeIssuer, reloader *fakeReloader) (*Dae
 	var logs bytes.Buffer
 	d := New(issuer, store, reloader, &fakeRenewer{}, &certs.Locks{}, slog.New(slog.NewTextHandler(&logs, nil)))
 	d.now = func() time.Time { return t0 }
+	d.restartDelay = 0
 	return d, &logs
 }
 
@@ -746,4 +747,119 @@ func TestHandleNotManaged(t *testing.T) {
 	if want := []string{"issue db.example.internal db.example.internal 0s"}; !slices.Equal(issuer.calls, want) {
 		t.Errorf("issues = %q, want %q", issuer.calls, want)
 	}
+}
+
+// timedReloader records when each restart happens. Use it in a synctest
+// bubble, where time.Since(start) is exact.
+type timedReloader struct {
+	start time.Time
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *timedReloader) Reload(_ context.Context, id string, r labels.Reload) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, time.Since(f.start).String()+" reload "+id)
+	return nil
+}
+
+func (f *timedReloader) Restart(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, time.Since(f.start).String()+" restart "+id)
+	return nil
+}
+
+func TestRestartDelay(t *testing.T) {
+	const s = time.Second
+	tests := []struct {
+		name   string
+		status certs.Status
+		events map[time.Duration]docker.Action // dispatched at these times after the start
+		cancel time.Duration                   // cancel the context then, if not 0
+		want   []string
+		log    string
+	}{
+		{
+			name: "start without certificate", status: missing,
+			events: map[time.Duration]docker.Action{0: docker.ActionStart},
+			want:   []string{"2s restart c1"},
+		},
+		{
+			name: "issued on create", status: missing,
+			events: map[time.Duration]docker.Action{0: docker.ActionCreate, s / 2: docker.ActionStart},
+			want:   []string{"2.5s restart c1"},
+		},
+		{
+			name: "sync of a running container is not delayed", status: missing,
+			events: map[time.Duration]docker.Action{0: docker.ActionSync},
+			want:   []string{"0s restart c1"},
+		},
+		{
+			name: "stopped while waiting", status: missing,
+			events: map[time.Duration]docker.Action{0: docker.ActionStart, s: docker.ActionDie},
+			want:   nil,
+			log:    "container changed while waiting to restart it, not restarting",
+		},
+		{
+			name: "canceled while waiting", status: missing,
+			events: map[time.Duration]docker.Action{0: docker.ActionStart},
+			cancel: s,
+			want:   nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				reloader := &timedReloader{start: start}
+				var logs syncBuffer
+				store := &fakeStore{status: tt.status}
+				d := New(&fakeIssuer{}, store, reloader, &fakeRenewer{}, &certs.Locks{}, slog.New(slog.NewTextHandler(&logs, nil)))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tt.cancel > 0 {
+					time.AfterFunc(tt.cancel, cancel)
+				}
+
+				for _, at := range slices.Sorted(maps.Keys(tt.events)) {
+					time.Sleep(at - time.Since(start))
+					d.Dispatch(ctx, docker.Event{ID: "c1", Name: "app-1", Action: tt.events[at], Labels: testLabels(nil)})
+					synctest.Wait()
+					// The certificate exists after the first event.
+					store.status = valid
+				}
+				time.Sleep(10 * s)
+				d.Wait()
+
+				reloader.mu.Lock()
+				defer reloader.mu.Unlock()
+				if !slices.Equal(reloader.calls, tt.want) {
+					t.Errorf("reloads = %q, want %q", reloader.calls, tt.want)
+				}
+				if !strings.Contains(logs.String(), tt.log) {
+					t.Errorf("logs do not contain %q:\n%s", tt.log, logs.String())
+				}
+			})
+		})
+	}
+}
+
+// syncBuffer is a bytes.Buffer that several goroutines can write.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
