@@ -266,8 +266,9 @@ and the key `0600`. To find the IDs, run
 
 ### Default names
 
-Set `CERTDOCK_DOMAIN` in `.env`, for example to `example.internal`. Then a
-Compose service without `step.name` gets the name `<service>.example.internal`:
+Needs certdock 0.3.0 or later. Set `CERTDOCK_DOMAIN` in `.env`, for example
+to `example.internal`. Then a Compose service without `step.name` gets the
+name `<service>.example.internal`:
 
 ```yaml
 services:
@@ -287,9 +288,9 @@ default name. The CA policy must allow the names (see
 
 ### Whole projects
 
-To manage every service of a Compose project without `step.enable`, list the
-project in `CERTDOCK_ENABLE_PROJECTS` (for example `media`), together with
-`CERTDOCK_DOMAIN`. The project name is the folder name of its `compose.yaml`,
+Needs certdock 0.3.0 or later. To manage every service of a Compose project
+without `step.enable`, list the project in `CERTDOCK_ENABLE_PROJECTS` (for
+example `media`), together with `CERTDOCK_DOMAIN`. The project name is the folder name of its `compose.yaml`,
 or its `name:`.
 
 Each service still needs the volume: Docker cannot add a mount to a running
@@ -329,7 +330,7 @@ of `docker compose run` are not managed unless they have `step.enable:
 ### Other file formats
 
 certdock always writes `site.crt`, `site.key` and `root.crt`. Some apps want
-the certificate in another form:
+the certificate in another form (certdock 0.3.0 or later):
 
 | `step.format` | File | Content |
 |---|---|---|
@@ -444,8 +445,8 @@ To run the binary without Compose, see `certdock help` for all its variables.
 
 ## Monitoring
 
-`certdock status` shows each managed container, the expiry and next renewal
-of its certificate, and the last error:
+`certdock status` (0.3.0 or later) shows each managed container, the expiry
+and next renewal of its certificate, and the last error:
 
 ```console
 $ docker compose exec certdock certdock status
@@ -532,7 +533,7 @@ GitHub Actions workflow that builds them, with no long-lived key. To check
 that an image was built by this repository's workflow from a release tag:
 
 ```sh
-cosign verify ghcr.io/certdock/certdock:0.2.1 \
+cosign verify ghcr.io/certdock/certdock:0.3.0 \
   --certificate-identity-regexp '^https://github\.com/certdock/certdock/\.github/workflows/ci\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -545,7 +546,7 @@ Each image also has an SBOM (the list of the packages in it) and build
 provenance:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/certdock/certdock:0.2.1 \
+docker buildx imagetools inspect ghcr.io/certdock/certdock:0.3.0 \
   --format '{{ json .SBOM }}'
 ```
 
